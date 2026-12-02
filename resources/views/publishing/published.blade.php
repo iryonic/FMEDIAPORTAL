@@ -31,7 +31,7 @@
                             <x-ui.platform-badge :platform="$job->platform_slug" />
                             <span class="text-[13px] font-medium text-[#111114] truncate">&bull; {{ $job->socialAccount->account_name ?? 'Official channel' }}</span>
                         </div>
-                        <span class="text-[11px] text-[#71717A] tabular-nums shrink-0">{{ $job->published_at ? $job->published_at->format('M d, Y') : 'Recently' }}</span>
+                        <span class="text-[11px] text-[#71717A] tabular-nums shrink-0">{{ $job->published_at ? $job->published_at->copy()->timezone($workspaceTz ?? 'Asia/Kolkata')->format('M d, Y • h:i A') : 'Recently' }}</span>
                     </div>
 
                     <h3 class="text-[15px] font-semibold text-[#111114] line-clamp-1">{{ $job->content->title ?? 'Post' }}</h3>

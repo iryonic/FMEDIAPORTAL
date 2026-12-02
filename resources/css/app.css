@@ -797,6 +797,26 @@ html.motion-ready [data-reveal].is-revealed .reveal-mask-line {
     animation-play-state: paused;
 }
 
+@keyframes progress-stripes-move {
+    0% { background-position: 0 0; }
+    100% { background-position: 28px 0; }
+}
+
+.progress-bar-striped {
+    background-image: linear-gradient(
+        135deg,
+        rgba(17, 17, 20, 0.16) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(17, 17, 20, 0.16) 50%,
+        rgba(17, 17, 20, 0.16) 75%,
+        transparent 75%,
+        transparent
+    );
+    background-size: 28px 28px;
+    animation: progress-stripes-move 0.9s linear infinite;
+}
+
 /* Reduced Motion Accessibility */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -819,7 +839,8 @@ html.motion-ready [data-reveal].is-revealed .reveal-mask-line {
 
     .scroll-hint-line,
     .hero-bg-enter,
-    .sh-marquee-track {
+    .sh-marquee-track,
+    .progress-bar-striped {
         animation: none !important;
     }
 

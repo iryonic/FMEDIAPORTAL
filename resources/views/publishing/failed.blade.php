@@ -29,7 +29,7 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <x-ui.platform-badge :platform="$job->platform_slug" />
                         <span class="text-[13px] font-semibold text-[#111114]">{{ $job->socialAccount->account_name ?? 'Channel' }}</span>
-                        <span class="text-[12px] text-[#71717A] tabular-nums">&bull; {{ $job->updated_at->diffForHumans() }}</span>
+                        <span class="text-[12px] text-[#71717A] tabular-nums">&bull; {{ $job->updated_at->copy()->timezone($workspaceTz ?? 'Asia/Kolkata')->format('M d, Y h:i A') }} ({{ $job->updated_at->diffForHumans() }})</span>
                     </div>
 
                     <h3 class="text-[15px] font-semibold text-[#111114]">{{ $job->content->title ?? 'Untitled post' }}</h3>

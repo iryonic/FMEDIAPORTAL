@@ -68,8 +68,11 @@ Route::middleware(['auth', 'active'])->group(function () {
     // Publishing Queue & History
     Route::prefix('publishing')->name('publishing.')->group(function () {
         Route::get('/queue', [PublishingQueueController::class, 'index'])->name('queue');
+        Route::get('/queue/status', [PublishingQueueController::class, 'status'])->name('queue.status');
+        Route::post('/process-queued', [PublishingQueueController::class, 'processQueued'])->name('process-queued');
         Route::get('/published', [PublishingQueueController::class, 'published'])->name('published');
         Route::get('/failed', [PublishingQueueController::class, 'failed'])->name('failed');
+        Route::post('/{job}/process', [PublishingQueueController::class, 'processJob'])->name('process');
         Route::post('/{job}/retry', [PublishingQueueController::class, 'retry'])->name('retry');
         Route::post('/{job}/cancel', [PublishingQueueController::class, 'cancel'])->name('cancel');
     });

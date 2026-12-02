@@ -402,4 +402,94 @@ class PublishingEngineTest extends TestCase
             return false;
         });
     }
+
+    public function test_publishing_queue_live_status_and_process_endpoint_execute_due_jobs_with_rbac(): void
+    {
+        SystemSetting::set('oauth_facebook', [
+            'client_id' => 'fb_test_client',
+            'client_secret' => 'fb_test_secret',
+        ], 'oauth', isEncrypted: true);
+
+        Http::fake([
+            'https://graph.facebook.com/*' => Http::response(['id' => 'fb_live_post_777'], 200),
+        ]);
+
+        $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
+        $creator = User::where('email', 'towseef.dar@fmmedia.in')->firstOrFail();
+
+        $fbAccount = SocialAccount::where('platform_slug', 'facebook')->firstOrFail();
+        $fbAccount->setAccessTokenEncrypted('fb_valid_token_live');
+        $fbAccount->save();
+
+        // Due queued job belonging to admin
+        $content = Content::create([
+            'user_id' => $admin->id,
+            'title' => 'Queue Live Execution Post',
+            'default_caption' => 'Testing live progress bar dispatch.',
+            'target_platforms' => ['facebook'],
+            'status' => 'publishing',
+        ]);
+
+        $dueJob = PublishingJob::create([
+            'content_id' => $content->id,
+            'social_account_id' => $fbAccount->id,
+            'platform_slug' => 'facebook',
+            'status' => 'queued',
+            'scheduled_at' => now()->subMinute(),
+            'attempts' => 0,
+            'max_attempts' => 3,
+        ]);
+
+        // Future scheduled job belonging to admin
+        $futureContent = Content::create([
+            'user_id' => $admin->id,
+            'title' => 'Future Scheduled Broadcast',
+            'default_caption' => 'Waiting until schedule window.',
+            'target_platforms' => ['facebook'],
+            'status' => 'scheduled',
+            'scheduled_at' => now()->addHours(2),
+        ]);
+
+        $futureJob = PublishingJob::create([
+            'content_id' => $futureContent->id,
+            'social_account_id' => $fbAccount->id,
+            'platform_slug' => 'facebook',
+            'status' => 'scheduled',
+            'scheduled_at' => now()->addHours(2),
+            'attempts' => 0,
+            'max_attempts' => 3,
+        ]);
+
+        // Queue page renders live runner & Delivery progress UX
+        $this->actingAs($admin)->get('/publishing/queue')
+            ->assertStatus(200)
+            ->assertSee('Delivery progress')
+            ->assertSee('publishingQueueMonitor')
+            ->assertSee('Queue Live Execution Post');
+
+        // Live status endpoint returns progress metadata
+        $statusRes = $this->actingAs($admin)->getJson('/publishing/queue/status?tracked_ids=' . $dueJob->id);
+        $statusRes->assertStatus(200)
+            ->assertJsonPath('stats.queued', 1)
+            ->assertJsonPath('jobs.0.progress_percent', 28);
+
+        // Creator cannot process Admin's queued job
+        $this->actingAs($creator)->postJson("/publishing/{$dueJob->id}/process")->assertStatus(403);
+
+        // Future scheduled job cannot be executed without force=1
+        $this->actingAs($admin)->postJson("/publishing/{$futureJob->id}/process")
+            ->assertStatus(422)
+            ->assertJson(['skipped' => true]);
+
+        // Executing the due job via process endpoint transitions it cleanly to published (100%)
+        $processRes = $this->actingAs($admin)->postJson("/publishing/{$dueJob->id}/process");
+        $processRes->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('job.status', 'published')
+            ->assertJsonPath('job.progress_percent', 100)
+            ->assertJsonPath('job.attempts', 1);
+
+        $this->assertSame('published', $dueJob->fresh()->status);
+        $this->assertSame('published', $content->fresh()->status);
+    }
 }
