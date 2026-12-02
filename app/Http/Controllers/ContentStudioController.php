@@ -349,13 +349,25 @@ class ContentStudioController extends Controller
 
         // Trigger publishing dispatch if action is publish_now or schedule (including auto-approved)
         if ($effectiveAction === 'publish_now') {
-            $this->publishingManager->dispatchContent($content, immediate: true);
+            $dispatchResult = $this->publishingManager->dispatchContent($content, immediate: true);
+            if (!($dispatchResult['success'] ?? false)) {
+                return redirect()->route('publishing.queue')->with(
+                    'error',
+                    $dispatchResult['message'] ?? "Could not dispatch '{$content->title}' because no selected social account is connected."
+                );
+            }
             $msg = $autoApproved
                 ? "Post '{$content->title}' auto-approved and queued for immediate publishing."
                 : "Post '{$content->title}' enqueued for immediate publishing.";
             return redirect()->route('publishing.queue')->with('success', $msg);
         } elseif ($effectiveAction === 'schedule') {
-            $this->publishingManager->dispatchContent($content, immediate: false);
+            $dispatchResult = $this->publishingManager->dispatchContent($content, immediate: false);
+            if (!($dispatchResult['success'] ?? false)) {
+                return redirect()->route('calendar.index')->with(
+                    'error',
+                    $dispatchResult['message'] ?? "Could not schedule '{$content->title}' because no selected social account is connected."
+                );
+            }
             $tz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
             $formattedTime = $content->scheduled_at ? $content->scheduled_at->copy()->timezone($tz)->format('M d, Y h:i A') : 'scheduled time';
             $msg = $autoApproved
@@ -550,13 +562,25 @@ class ContentStudioController extends Controller
         }
 
         if ($effectiveAction === 'publish_now') {
-            $this->publishingManager->dispatchContent($content, immediate: true);
+            $dispatchResult = $this->publishingManager->dispatchContent($content, immediate: true);
+            if (!($dispatchResult['success'] ?? false)) {
+                return redirect()->route('publishing.queue')->with(
+                    'error',
+                    $dispatchResult['message'] ?? "Could not dispatch '{$content->title}' because no selected social account is connected."
+                );
+            }
             $msg = $autoApproved
                 ? "Post '{$content->title}' auto-approved and queued for immediate publishing."
                 : "Post '{$content->title}' updated and enqueued for immediate publishing.";
             return redirect()->route('publishing.queue')->with('success', $msg);
         } elseif ($effectiveAction === 'schedule') {
-            $this->publishingManager->dispatchContent($content, immediate: false);
+            $dispatchResult = $this->publishingManager->dispatchContent($content, immediate: false);
+            if (!($dispatchResult['success'] ?? false)) {
+                return redirect()->route('calendar.index')->with(
+                    'error',
+                    $dispatchResult['message'] ?? "Could not schedule '{$content->title}' because no selected social account is connected."
+                );
+            }
             $tz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
             $formattedTime = $content->scheduled_at ? $content->scheduled_at->copy()->timezone($tz)->format('M d, Y h:i A') : 'scheduled time';
             $msg = $autoApproved

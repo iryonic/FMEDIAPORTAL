@@ -354,4 +354,38 @@ class ContentManagementTest extends TestCase
             ->assertSee('India News')
             ->assertSee('+91 98104 00108');
     }
+
+    public function test_composer_synchronous_action_sync_and_draft_to_publish_transition(): void
+    {
+        $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
+
+        // Composer renders synchronous hidden ref bindings so submitForm never falls back to 'draft'
+        $this->actingAs($admin)->get('/content/create')
+            ->assertStatus(200)
+            ->assertSee('x-ref="actionInput"', false)
+            ->assertSee('this.$refs.actionInput.value = action', false);
+
+        // Create a draft first
+        $this->actingAs($admin)->post('/content', [
+            'title' => 'Transition Draft Post',
+            'default_caption' => 'Ready to transition out of draft.',
+            'target_platforms' => ['twitter'],
+            'action' => 'draft',
+        ])->assertRedirect();
+
+        $draft = Content::where('title', 'Transition Draft Post')->firstOrFail();
+        $this->assertSame('draft', $draft->status);
+
+        // Editing the draft with publish_now transitions it out of draft and enqueues publishing jobs
+        $res = $this->actingAs($admin)->put("/content/{$draft->id}", [
+            'title' => 'Transition Draft Post',
+            'default_caption' => 'Ready to transition out of draft.',
+            'target_platforms' => ['twitter'],
+            'action' => 'publish_now',
+        ]);
+
+        $res->assertRedirect('/publishing/queue');
+        $draft->refresh();
+        $this->assertNotSame('draft', $draft->status);
+    }
 }

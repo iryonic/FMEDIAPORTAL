@@ -112,6 +112,7 @@ Artisan::command('r2:purge-published {--force : Ignore auto-purge toggle and ret
 })->purpose('Safely delete published social media files from Cloudflare R2 to stay within storage quota');
 
 Schedule::command('publishing:dispatch-scheduled')->everyMinute();
+Schedule::command('queue:work --stop-when-empty --tries=3 --max-time=50')->everyMinute()->withoutOverlapping();
 Schedule::command('tokens:refresh-expiring')->hourly();
 Schedule::command('chunks:prune')->hourly();
 Schedule::command('r2:purge-published')->hourly();

@@ -165,8 +165,8 @@
           @change="markDirty()">
         @csrf
         @if($isEdit) @method('PUT') @endif
-        <input type="hidden" name="action" x-model="formAction">
-        <input type="hidden" name="scheduled_at" x-model="scheduledDateTime">
+        <input type="hidden" name="action" x-ref="actionInput" :value="formAction">
+        <input type="hidden" name="scheduled_at" x-ref="scheduledAtInput" :value="scheduledDateTime">
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7">
             <!-- Left 7 Cols: Authoring Workspace -->
@@ -1412,7 +1412,7 @@
             masterHashtags: @json(old('default_hashtags', $seedSource ? $seedSource->default_hashtags : '')),
             variants: @json($initialVariants),
             formAction: 'draft',
-            scheduledDateTime: @json(old('scheduled_at', $isEdit && $content->scheduled_at ? $content->scheduled_at->format('Y-m-d\TH:i') : '')),
+            scheduledDateTime: @json(old('scheduled_at', $isEdit && $content->scheduled_at ? $content->scheduled_at->copy()->timezone($activeTimezone ?? 'Asia/Kolkata')->format('Y-m-d\TH:i') : '')),
             libraryAssets: @json($mediaAssets),
             selectedMedia: @json($selectedMediaPayload),
             pickerType: 'all',
@@ -1861,7 +1861,25 @@
             },
 
             submitForm(action) {
+                const form = document.getElementById('composer-form');
+                if (!form) {
+                    return;
+                }
+
+                const titleInput = form.querySelector('#title');
+                if (titleInput && !titleInput.value.trim()) {
+                    this.mobileStep = 'content';
+                    window.AppDialog.alert({
+                        title: 'Post title required',
+                        message: 'Please enter a post title before saving or publishing.',
+                        type: 'warning'
+                    });
+                    this.$nextTick(() => titleInput.focus());
+                    return;
+                }
+
                 if (this.selectedPlatforms.length === 0) {
+                    this.mobileStep = 'platforms';
                     window.AppDialog.alert({
                         title: 'Destination required',
                         message: 'Please select at least one social media platform.',
@@ -1873,7 +1891,16 @@
                 this.submitting = true;
                 this.isDirty = false;
                 this.formAction = action;
-                document.getElementById('composer-form').submit();
+
+                // Write hidden inputs synchronously so form.submit() never races ahead of Alpine's microtask queue.
+                if (this.$refs.actionInput) {
+                    this.$refs.actionInput.value = action;
+                }
+                if (this.$refs.scheduledAtInput) {
+                    this.$refs.scheduledAtInput.value = this.scheduledDateTime || '';
+                }
+
+                this.$nextTick(() => form.submit());
             }
         };
     }
