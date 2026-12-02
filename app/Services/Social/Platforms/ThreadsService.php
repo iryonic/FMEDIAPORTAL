@@ -70,9 +70,8 @@ class ThreadsService extends BasePlatformService
         $longToken = $exchangeRes->successful() ? ($exchangeRes->json()['access_token'] ?? $shortToken) : $shortToken;
         $expiresIn = $exchangeRes->successful() ? ($exchangeRes->json()['expires_in'] ?? 5184000) : 3600;
 
-        $meRes = Http::get('https://graph.threads.net/v1.0/me', [
+        $meRes = $this->httpClient()->withToken($longToken)->get('https://graph.threads.net/v1.0/me', [
             'fields' => 'id,username,name,threads_profile_picture_url',
-            'access_token' => $longToken,
         ]);
 
         $profile = $meRes->json() ?? [];
@@ -100,19 +99,22 @@ class ThreadsService extends BasePlatformService
             return false;
         }
 
-        $res = Http::get('https://graph.threads.net/refresh_access_token', [
+        $res = $this->httpClient()->withToken($currentToken)->get('https://graph.threads.net/refresh_access_token', [
             'grant_type' => 'th_refresh_token',
-            'access_token' => $currentToken,
         ]);
 
         if ($res->successful() && !empty($res->json()['access_token'])) {
             $account->setAccessTokenEncrypted($res->json()['access_token']);
             $account->token_expires_at = now()->addSeconds($res->json()['expires_in'] ?? 5184000);
             $account->connection_status = 'connected';
+            $account->error_message = null;
             $account->save();
             return true;
         }
 
+        $account->connection_status = 'reauth_required';
+        $account->error_message = 'Threads token refresh failed. Re-authorization required.';
+        $account->save();
         return false;
     }
 
@@ -177,7 +179,7 @@ class ThreadsService extends BasePlatformService
                         'is_carousel_item' => true,
                         'access_token' => $token,
                     ];
-                    $childRes = Http::post("https://graph.threads.net/v1.0/{$userId}/threads", $childPayload);
+                    $childRes = $this->httpClient()->withToken($token)->post("https://graph.threads.net/v1.0/{$userId}/threads", $childPayload);
                     if ($childRes->failed() || empty($childRes->json()['id'])) {
                         throw new \RuntimeException('Failed to stage Threads carousel item: ' . $childRes->body());
                     }
@@ -189,13 +191,12 @@ class ThreadsService extends BasePlatformService
                     'children' => implode(',', $childIds),
                     'text' => $text,
                     'reply_control' => $replyControl,
-                    'access_token' => $token,
                 ];
                 if ($topicTag !== '') {
                     $carouselPayload['topic_tag'] = $topicTag;
                 }
 
-                $containerRes = Http::post("https://graph.threads.net/v1.0/{$userId}/threads", $carouselPayload);
+                $containerRes = $this->httpClient()->withToken($token)->post("https://graph.threads.net/v1.0/{$userId}/threads", $carouselPayload);
                 if ($containerRes->failed() || empty($containerRes->json()['id'])) {
                     throw new \RuntimeException('Failed to create Threads carousel container: ' . $containerRes->body());
                 }
@@ -207,13 +208,12 @@ class ThreadsService extends BasePlatformService
                     $item->is_video ? 'video_url' : 'image_url' => $item->url,
                     'text' => $text,
                     'reply_control' => $replyControl,
-                    'access_token' => $token,
                 ];
                 if ($topicTag !== '') {
                     $containerPayload['topic_tag'] = $topicTag;
                 }
 
-                $containerRes = Http::post("https://graph.threads.net/v1.0/{$userId}/threads", $containerPayload);
+                $containerRes = $this->httpClient()->withToken($token)->post("https://graph.threads.net/v1.0/{$userId}/threads", $containerPayload);
                 if ($containerRes->failed() || empty($containerRes->json()['id'])) {
                     throw new \RuntimeException('Failed to create Threads media container: ' . $containerRes->body());
                 }
@@ -223,7 +223,6 @@ class ThreadsService extends BasePlatformService
                     'media_type' => 'TEXT',
                     'text' => $text,
                     'reply_control' => $replyControl,
-                    'access_token' => $token,
                 ];
                 if ($linkAttachment !== '') {
                     $containerPayload['link_attachment'] = $linkAttachment;
@@ -232,16 +231,31 @@ class ThreadsService extends BasePlatformService
                     $containerPayload['topic_tag'] = $topicTag;
                 }
 
-                $containerRes = Http::post("https://graph.threads.net/v1.0/{$userId}/threads", $containerPayload);
+                $containerRes = $this->httpClient()->withToken($token)->post("https://graph.threads.net/v1.0/{$userId}/threads", $containerPayload);
                 if ($containerRes->failed() || empty($containerRes->json()['id'])) {
                     throw new \RuntimeException('Failed to create Threads text container: ' . $containerRes->body());
                 }
                 $creationId = $containerRes->json()['id'];
             }
 
-            $publishRes = Http::post("https://graph.threads.net/v1.0/{$userId}/threads_publish", [
+            if ($media->contains('is_video', true) && !app()->runningUnitTests()) {
+                for ($poll = 0; $poll < 6; $poll++) {
+                    $statusRes = $this->httpClient()->withToken($token)->get("https://graph.threads.net/v1.0/{$creationId}", [
+                        'fields' => 'status',
+                    ]);
+                    $statusVal = $statusRes->json()['status'] ?? null;
+                    if ($statusVal === 'FINISHED' || !$statusRes->successful()) {
+                        break;
+                    }
+                    if ($statusVal === 'ERROR' || $statusVal === 'EXPIRED') {
+                        throw new \RuntimeException("Threads container failed with status: {$statusVal}");
+                    }
+                    sleep(5);
+                }
+            }
+
+            $publishRes = $this->httpClient()->withToken($token)->post("https://graph.threads.net/v1.0/{$userId}/threads_publish", [
                 'creation_id' => $creationId,
-                'access_token' => $token,
             ]);
 
             if ($publishRes->failed() || empty($publishRes->json()['id'])) {

@@ -16,18 +16,19 @@ class ActivityLogController extends Controller
 
         $query = ActivityLog::with('user')->latest();
 
-        if ($event = $request->input('event')) {
+        if ($event = $request->string('event')->trim()->value()) {
             $query->where('event', $event);
         }
 
-        if ($userId = $request->input('user_id')) {
+        if ($userId = $request->integer('user_id')) {
             $query->where('user_id', $userId);
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('description', 'like', "%{$search}%")
-                  ->orWhere('ip_address', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('description', 'like', "%{$escaped}%")
+                  ->orWhere('ip_address', 'like', "%{$escaped}%");
             });
         }
 

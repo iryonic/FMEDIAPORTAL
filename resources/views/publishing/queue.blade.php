@@ -57,7 +57,11 @@
                                 <x-ui.platform-badge :platform="$job->platform_slug" />
                             </td>
                             <td class="py-3.5 px-4 text-[#A16207] font-medium tabular-nums whitespace-nowrap">
-                                {{ $job->scheduled_at ? $job->scheduled_at->format('M d, Y &bull; h:i A') : 'Immediate' }}
+                                @if($job->scheduled_at)
+                                    {{ $job->scheduled_at->format('M d, Y') }} &bull; {{ $job->scheduled_at->format('h:i A') }}
+                                @else
+                                    Immediate
+                                @endif
                             </td>
                             <td class="py-3.5 px-4">
                                 <x-ui.status-badge :status="$job->status" />

@@ -50,11 +50,13 @@ class SocialAccountManager
     public function getAvailablePlatforms(): array
     {
         $dbPlatforms = SocialPlatform::all()->keyBy('slug');
+        $accountsBySlug = SocialAccount::all()->groupBy('platform_slug');
         $result = [];
 
         foreach ($this->platforms as $slug => $class) {
             $service = app($class);
             $dbPlatform = $dbPlatforms->get($slug);
+            $platformAccounts = $accountsBySlug->get($slug, collect());
 
             $result[$slug] = [
                 'slug' => $slug,
@@ -65,8 +67,8 @@ class SocialAccountManager
                 'is_configured' => $service->isConfigured(),
                 'scopes' => $dbPlatform->scopes ?? [],
                 'setup_guide' => $dbPlatform->setup_guide ?? '',
-                'accounts_count' => SocialAccount::where('platform_slug', $slug)->count(),
-                'connected_accounts' => SocialAccount::where('platform_slug', $slug)->get(),
+                'accounts_count' => $platformAccounts->count(),
+                'connected_accounts' => $platformAccounts,
             ];
         }
 

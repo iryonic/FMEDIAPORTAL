@@ -28,6 +28,10 @@ class SocialPlatform extends Model
         'scopes' => 'array',
     ];
 
+    protected $hidden = [
+        'credentials',
+    ];
+
     public function accounts(): HasMany
     {
         return $this->hasMany(SocialAccount::class, 'platform_id');

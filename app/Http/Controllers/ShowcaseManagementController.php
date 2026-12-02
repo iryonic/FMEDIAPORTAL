@@ -14,7 +14,9 @@ use App\Services\SiteContentManager;
 use App\Services\Social\MediaManager;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class ShowcaseManagementController extends Controller
@@ -74,8 +76,11 @@ class ShowcaseManagementController extends Controller
         $slug = $base;
         $counter = 2;
 
+        $usesSoftDeletes = in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive($modelClass), true);
+        $baseQuery = $usesSoftDeletes ? $modelClass::withTrashed() : $modelClass::query();
+
         while (
-            $modelClass::query()
+            (clone $baseQuery)
                 ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
                 ->where('slug', $slug)
                 ->exists()
@@ -96,24 +101,25 @@ class ShowcaseManagementController extends Controller
         $user = auth()->user();
         $query = PortfolioProject::with(['author', 'mediaAsset', 'content'])->latest();
 
-        if ($user->hasRole('Creator')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->where('user_id', $user->id);
         }
-        if ($status = $request->input('status')) {
+        if ($status = $request->string('status')->trim()->value()) {
             $query->where('status', $status);
         }
-        if ($discipline = $request->input('discipline')) {
+        if ($discipline = $request->string('discipline')->trim()->value()) {
             $query->where('discipline', $discipline);
         }
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('client_name', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('client_name', 'like', "%{$escaped}%");
             });
         }
 
         $projects = $query->paginate(12)->withQueryString();
-        $mediaAssets = MediaAsset::latest()->take(30)->get();
+        $mediaAssets = MediaAsset::whereNull('purged_at')->latest()->take(30)->get();
         $publishedContents = Content::where('status', 'published')->latest()->take(20)->get();
 
         return view('manage.portfolio', compact('projects', 'mediaAssets', 'publishedContents'));
@@ -130,18 +136,32 @@ class ShowcaseManagementController extends Controller
             'summary' => ['required', 'string', 'max:2000'],
             'deliverables' => ['nullable', 'string', 'max:255'],
             'metrics_highlight' => ['nullable', 'string', 'max:120'],
-            'media_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
+            'media_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
             'content_id' => ['nullable', 'integer', 'exists:contents,id'],
-            'cover_url' => ['nullable', 'url', 'max:500'],
+            'cover_url' => ['nullable', 'url:http,https', 'max:500'],
             'cover_file' => ['nullable', 'file', 'mimes:' . MediaLibraryController::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
             'status' => ['required', 'in:draft,published'],
             'is_featured' => ['nullable', 'boolean'],
         ]);
 
+        if (!empty($validated['content_id'])) {
+            $linkedContent = Content::find($validated['content_id']);
+            if ($linkedContent && !auth()->user()->hasAnyRole(['Super Admin', 'Admin']) && $linkedContent->status !== 'published' && (int) $linkedContent->user_id !== (int) auth()->id()) {
+                abort(403, 'You cannot link another user\'s unpublished social post.');
+            }
+        }
+
         $mediaAssetId = $validated['media_asset_id'] ?? null;
+        $coverUrl = $validated['cover_url'] ?? null;
         if ($request->hasFile('cover_file')) {
-            $uploaded = $this->mediaManager->storeAsset($request->file('cover_file'), null, auth()->id());
-            $mediaAssetId = $uploaded->id;
+            Gate::authorize('create', MediaAsset::class);
+            try {
+                $uploaded = $this->mediaManager->storeAsset($request->file('cover_file'), null, auth()->id());
+                $mediaAssetId = $uploaded->id;
+                $coverUrl = null;
+            } catch (\RuntimeException $e) {
+                return back()->withInput()->withErrors(['cover_file' => $e->getMessage()]);
+            }
         }
 
         $canPublish = $this->canAutoPublish();
@@ -160,7 +180,7 @@ class ShowcaseManagementController extends Controller
             'metrics_highlight' => $validated['metrics_highlight'] ?? null,
             'media_asset_id' => $mediaAssetId,
             'content_id' => $validated['content_id'] ?? null,
-            'cover_url' => $validated['cover_url'] ?? null,
+            'cover_url' => $coverUrl,
             'status' => $status,
             'is_featured' => $isFeatured,
             'published_at' => $status === 'published' ? now() : null,
@@ -191,21 +211,39 @@ class ShowcaseManagementController extends Controller
             'summary' => ['required', 'string', 'max:2000'],
             'deliverables' => ['nullable', 'string', 'max:255'],
             'metrics_highlight' => ['nullable', 'string', 'max:120'],
-            'media_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
+            'media_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
             'content_id' => ['nullable', 'integer', 'exists:contents,id'],
-            'cover_url' => ['nullable', 'url', 'max:500'],
+            'cover_url' => ['nullable', 'url:http,https', 'max:500'],
             'cover_file' => ['nullable', 'file', 'mimes:' . MediaLibraryController::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
             'status' => ['required', 'in:draft,published'],
             'is_featured' => ['nullable', 'boolean'],
         ]);
 
+        if (!empty($validated['content_id'])) {
+            $linkedContent = Content::find($validated['content_id']);
+            if ($linkedContent && !auth()->user()->hasAnyRole(['Super Admin', 'Admin']) && $linkedContent->status !== 'published' && (int) $linkedContent->user_id !== (int) auth()->id()) {
+                abort(403, 'You cannot link another user\'s unpublished social post.');
+            }
+        }
+
         $mediaAssetId = array_key_exists('media_asset_id', $validated)
             ? $validated['media_asset_id']
             : $project->media_asset_id;
+        $coverUrl = array_key_exists('cover_url', $validated)
+            ? $validated['cover_url']
+            : $project->cover_url;
 
         if ($request->hasFile('cover_file')) {
-            $uploaded = $this->mediaManager->storeAsset($request->file('cover_file'), null, auth()->id());
-            $mediaAssetId = $uploaded->id;
+            Gate::authorize('create', MediaAsset::class);
+            try {
+                $uploaded = $this->mediaManager->storeAsset($request->file('cover_file'), null, auth()->id());
+                $mediaAssetId = $uploaded->id;
+                $coverUrl = null;
+            } catch (\RuntimeException $e) {
+                return back()->withInput()->withErrors(['cover_file' => $e->getMessage()]);
+            }
+        } elseif ($mediaAssetId && (int) $mediaAssetId !== (int) $project->media_asset_id && $coverUrl === $project->cover_url) {
+            $coverUrl = null;
         }
 
         $canPublish = $this->canAutoPublish();
@@ -222,7 +260,7 @@ class ShowcaseManagementController extends Controller
             'metrics_highlight' => $validated['metrics_highlight'] ?? null,
             'media_asset_id' => $mediaAssetId,
             'content_id' => array_key_exists('content_id', $validated) ? $validated['content_id'] : $project->content_id,
-            'cover_url' => $validated['cover_url'] ?? null,
+            'cover_url' => $coverUrl,
             'status' => $status,
             'is_featured' => $isFeatured,
             'published_at' => $status === 'published' ? ($project->published_at ?? now()) : null,
@@ -249,22 +287,23 @@ class ShowcaseManagementController extends Controller
         $user = auth()->user();
         $query = VideoShowcase::with(['producer', 'mediaAsset', 'thumbnailAsset'])->latest();
 
-        if ($user->hasRole('Creator')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->where('user_id', $user->id);
         }
-        if ($status = $request->input('status')) {
+        if ($status = $request->string('status')->trim()->value()) {
             $query->where('status', $status);
         }
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('client_name', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('client_name', 'like', "%{$escaped}%");
             });
         }
 
         $videos = $query->paginate(12)->withQueryString();
-        $videoAssets = MediaAsset::where('mime_type', 'like', 'video/%')->latest()->take(30)->get();
-        $imageAssets = MediaAsset::where('mime_type', 'like', 'image/%')->latest()->take(30)->get();
+        $videoAssets = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'video/%')->latest()->take(30)->get();
+        $imageAssets = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'image/%')->latest()->take(30)->get();
         $videoFormats = self::VIDEO_FORMATS;
 
         return view('manage.videos', compact('videos', 'videoAssets', 'imageAssets', 'videoFormats'));
@@ -280,10 +319,10 @@ class ShowcaseManagementController extends Controller
             'category_label' => ['required', 'in:' . implode(',', self::VIDEO_FORMATS)],
             'description' => ['nullable', 'string', 'max:2000'],
             'duration' => ['nullable', 'string', 'max:20'],
-            'media_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
-            'thumbnail_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
-            'video_url' => ['nullable', 'url', 'max:500'],
-            'thumbnail_url' => ['nullable', 'url', 'max:500'],
+            'media_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
+            'thumbnail_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
+            'video_url' => ['nullable', 'url:http,https', 'max:500'],
+            'thumbnail_url' => ['nullable', 'url:http,https', 'max:500'],
             'video_file' => ['nullable', 'file', 'mimes:mp4,mov,webm,m4v,ogg,ogv', "max:{$maxKb}"],
             'thumbnail_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
             'status' => ['required', 'in:draft,published'],
@@ -296,6 +335,7 @@ class ShowcaseManagementController extends Controller
         if (!$request->hasFile('video_file')) {
             return null;
         }
+        Gate::authorize('create', MediaAsset::class);
         $isReelFormat = str_contains(strtolower($categoryLabel), 'reel');
 
         return $this->mediaManager->storeAsset(
@@ -318,17 +358,23 @@ class ShowcaseManagementController extends Controller
 
         $mediaAssetId = $validated['media_asset_id'] ?? null;
         $videoUrl = $validated['video_url'] ?? null;
-        if ($uploadedVideo = $this->storeUploadedVideoAsset($request, $validated['category_label'])) {
-            $mediaAssetId = $uploadedVideo->id;
-            $videoUrl = null;
-        }
-
         $thumbAssetId = $validated['thumbnail_asset_id'] ?? null;
         $thumbnailUrl = $validated['thumbnail_url'] ?? null;
-        if ($request->hasFile('thumbnail_file')) {
-            $uploadedThumb = $this->mediaManager->storeAsset($request->file('thumbnail_file'), null, auth()->id());
-            $thumbAssetId = $uploadedThumb->id;
-            $thumbnailUrl = null;
+
+        try {
+            if ($uploadedVideo = $this->storeUploadedVideoAsset($request, $validated['category_label'])) {
+                $mediaAssetId = $uploadedVideo->id;
+                $videoUrl = null;
+            }
+
+            if ($request->hasFile('thumbnail_file')) {
+                Gate::authorize('create', MediaAsset::class);
+                $uploadedThumb = $this->mediaManager->storeAsset($request->file('thumbnail_file'), null, auth()->id());
+                $thumbAssetId = $uploadedThumb->id;
+                $thumbnailUrl = null;
+            }
+        } catch (\RuntimeException $e) {
+            return back()->withInput()->withErrors(['video_file' => $e->getMessage()]);
         }
 
         $canPublish = $this->canAutoPublish();
@@ -378,32 +424,37 @@ class ShowcaseManagementController extends Controller
             ? ($validated['video_url'] ?: null)
             : $video->video_url;
 
-        if ($uploadedVideo = $this->storeUploadedVideoAsset($request, $validated['category_label'])) {
-            $mediaAssetId = $uploadedVideo->id;
-            $videoUrl = null;
-        } elseif ($mediaAssetId && (int) $mediaAssetId !== (int) $video->media_asset_id && $videoUrl === $video->video_url) {
-            $videoUrl = null;
-        }
+        try {
+            if ($uploadedVideo = $this->storeUploadedVideoAsset($request, $validated['category_label'])) {
+                $mediaAssetId = $uploadedVideo->id;
+                $videoUrl = null;
+            } elseif ($mediaAssetId && (int) $mediaAssetId !== (int) $video->media_asset_id && $videoUrl === $video->video_url) {
+                $videoUrl = null;
+            }
 
-        if (!$mediaAssetId && empty($videoUrl)) {
-            return back()->withInput()->withErrors([
-                'video_file' => 'Upload a video/reel from your system, pick one from Media Library, or enter a video URL.',
-            ]);
-        }
+            if (!$mediaAssetId && empty($videoUrl)) {
+                return back()->withInput()->withErrors([
+                    'video_file' => 'Upload a video/reel from your system, pick one from Media Library, or enter a video URL.',
+                ]);
+            }
 
-        $thumbAssetId = array_key_exists('thumbnail_asset_id', $validated)
-            ? ($validated['thumbnail_asset_id'] ?: null)
-            : $video->thumbnail_asset_id;
-        $thumbnailUrl = array_key_exists('thumbnail_url', $validated)
-            ? ($validated['thumbnail_url'] ?: null)
-            : $video->thumbnail_url;
+            $thumbAssetId = array_key_exists('thumbnail_asset_id', $validated)
+                ? ($validated['thumbnail_asset_id'] ?: null)
+                : $video->thumbnail_asset_id;
+            $thumbnailUrl = array_key_exists('thumbnail_url', $validated)
+                ? ($validated['thumbnail_url'] ?: null)
+                : $video->thumbnail_url;
 
-        if ($request->hasFile('thumbnail_file')) {
-            $uploadedThumb = $this->mediaManager->storeAsset($request->file('thumbnail_file'), null, auth()->id());
-            $thumbAssetId = $uploadedThumb->id;
-            $thumbnailUrl = null;
-        } elseif ($thumbAssetId && (int) $thumbAssetId !== (int) $video->thumbnail_asset_id && $thumbnailUrl === $video->thumbnail_url) {
-            $thumbnailUrl = null;
+            if ($request->hasFile('thumbnail_file')) {
+                Gate::authorize('create', MediaAsset::class);
+                $uploadedThumb = $this->mediaManager->storeAsset($request->file('thumbnail_file'), null, auth()->id());
+                $thumbAssetId = $uploadedThumb->id;
+                $thumbnailUrl = null;
+            } elseif ($thumbAssetId && (int) $thumbAssetId !== (int) $video->thumbnail_asset_id && $thumbnailUrl === $video->thumbnail_url) {
+                $thumbnailUrl = null;
+            }
+        } catch (\RuntimeException $e) {
+            return back()->withInput()->withErrors(['video_file' => $e->getMessage()]);
         }
 
         $canPublish = $this->canAutoPublish();
@@ -461,36 +512,37 @@ class ShowcaseManagementController extends Controller
 
         $query = BlogPost::with(['author', 'category', 'mediaAsset', 'videoAsset']);
 
-        if ($user->hasRole('Creator')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->where('user_id', $user->id);
         }
-        if ($status = $request->input('status')) {
+        if ($status = $request->string('status')->trim()->value()) {
             $query->where('status', $status);
         }
         if ($categoryId = $request->input('category_id')) {
-            $query->where('category_id', $categoryId);
+            $query->where('category_id', (int) $categoryId);
         }
-        if ($format = $request->input('format')) {
+        if ($format = $request->string('format')->trim()->value()) {
             $query->where('format_label', $format);
         }
-        if ($flag = $request->input('flag')) {
+        if ($flag = $request->string('flag')->trim()->value()) {
             if ($flag === 'featured') {
                 $query->where('is_featured', true);
             } elseif ($flag === 'breaking') {
                 $query->where('is_breaking', true);
             }
         }
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('subtitle', 'like', "%{$search}%")
-                  ->orWhere('excerpt', 'like', "%{$search}%")
-                  ->orWhere('location_tag', 'like', "%{$search}%")
-                  ->orWhere('tags', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('subtitle', 'like', "%{$escaped}%")
+                  ->orWhere('excerpt', 'like', "%{$escaped}%")
+                  ->orWhere('location_tag', 'like', "%{$escaped}%")
+                  ->orWhere('tags', 'like', "%{$escaped}%");
             });
         }
 
-        match ($request->input('sort', 'latest')) {
+        match ($request->string('sort', 'latest')->trim()->value()) {
             'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at'),
             'oldest' => $query->oldest(),
             default => $query->latest(),
@@ -509,8 +561,8 @@ class ShowcaseManagementController extends Controller
         return [
             'blog' => $blog,
             'categories' => ContentCategory::orderBy('name')->get(),
-            'mediaAssets' => MediaAsset::where('mime_type', 'like', 'image/%')->latest()->take(48)->get(),
-            'videoAssets' => MediaAsset::where('mime_type', 'like', 'video/%')->latest()->take(36)->get(),
+            'mediaAssets' => MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'image/%')->latest()->take(48)->get(),
+            'videoAssets' => MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'video/%')->latest()->take(36)->get(),
             'formats' => BlogPost::FORMAT_LABELS,
             'layouts' => BlogPost::LAYOUT_STYLES,
             'canPublish' => $this->canAutoPublish(),
@@ -544,15 +596,15 @@ class ShowcaseManagementController extends Controller
             'location_tag' => ['nullable', 'string', 'max:120'],
             'layout_style' => ['nullable', 'in:' . implode(',', array_keys(BlogPost::LAYOUT_STYLES))],
             'accent_color' => ['nullable', 'regex:/^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/'],
-            'media_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
-            'cover_image_url' => ['nullable', 'url', 'max:500'],
+            'media_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
+            'cover_image_url' => ['nullable', 'url:http,https', 'max:500'],
             'cover_caption' => ['nullable', 'string', 'max:300'],
             'cover_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
-            'video_asset_id' => ['nullable', 'integer', 'exists:media_assets,id'],
-            'video_url' => ['nullable', 'url', 'max:500'],
+            'video_asset_id' => ['nullable', 'integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
+            'video_url' => ['nullable', 'url:http,https', 'max:500'],
             'video_file' => ['nullable', 'file', 'mimes:mp4,mov,webm,m4v,ogg,ogv', "max:{$maxKb}"],
             'gallery_media_ids' => ['nullable', 'array'],
-            'gallery_media_ids.*' => ['integer', 'exists:media_assets,id'],
+            'gallery_media_ids.*' => ['integer', Rule::exists('media_assets', 'id')->whereNull('purged_at')],
             'gallery_files' => ['nullable', 'array', 'max:10'],
             'gallery_files.*' => ['file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
             'tags_input' => ['nullable', 'string', 'max:400'],
@@ -568,6 +620,10 @@ class ShowcaseManagementController extends Controller
             'seo_title' => ['nullable', 'string', 'max:200'],
             'seo_description' => ['nullable', 'string', 'max:400'],
         ]);
+
+        if ($request->hasFile('cover_file') || $request->hasFile('video_file') || $request->hasFile('gallery_files')) {
+            Gate::authorize('create', MediaAsset::class);
+        }
 
         // Cover image resolution
         $mediaAssetId = array_key_exists('media_asset_id', $validated)
@@ -628,8 +684,8 @@ class ShowcaseManagementController extends Controller
         $plainBody = trim(strip_tags($sanitizedBody));
         $wordCount = str_word_count($plainBody);
         $readMinutes = !empty($validated['read_time_minutes'])
-            ? (int) $validated['read_time_minutes']
-            : max(1, (int) ceil($wordCount / 200));
+            ? min(255, max(1, (int) $validated['read_time_minutes']))
+            : min(255, max(1, (int) ceil($wordCount / 200)));
 
         $canPublish = $this->canAutoPublish();
         $canFeature = $this->canPublishOrFeature();
@@ -678,7 +734,11 @@ class ShowcaseManagementController extends Controller
 
     public function storeBlog(Request $request): RedirectResponse
     {
-        $attrs = $this->resolveBlogAttributesFromRequest($request);
+        try {
+            $attrs = $this->resolveBlogAttributesFromRequest($request);
+        } catch (\RuntimeException $e) {
+            return back()->withInput()->withErrors(['cover_file' => $e->getMessage()]);
+        }
         $attrs['user_id'] = auth()->id();
         $attrs['slug'] = $this->uniqueSlug(BlogPost::class, $attrs['title']);
 
@@ -700,7 +760,11 @@ class ShowcaseManagementController extends Controller
     public function updateBlog(Request $request, BlogPost $blog): RedirectResponse
     {
         $this->authorizeEditOrDelete($blog->user_id);
-        $attrs = $this->resolveBlogAttributesFromRequest($request, $blog);
+        try {
+            $attrs = $this->resolveBlogAttributesFromRequest($request, $blog);
+        } catch (\RuntimeException $e) {
+            return back()->withInput()->withErrors(['cover_file' => $e->getMessage()]);
+        }
 
         $blog->update($attrs);
 
@@ -871,8 +935,8 @@ class ShowcaseManagementController extends Controller
         }
 
         $site = SiteContentManager::all();
-        $imageAssets = MediaAsset::where('mime_type', 'like', 'image/%')->latest()->take(60)->get();
-        $videoAssets = MediaAsset::where('mime_type', 'like', 'video/%')->latest()->take(40)->get();
+        $imageAssets = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'image/%')->latest()->take(60)->get();
+        $videoAssets = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'video/%')->latest()->take(40)->get();
 
         return view('manage.site', compact('site', 'imageAssets', 'videoAssets'));
     }
@@ -884,6 +948,9 @@ class ShowcaseManagementController extends Controller
         }
 
         $maxKb = $this->maxUploadKb();
+        $safeNavUrlRule = ['nullable', 'string', 'max:255', 'regex:~^(?:https?://[^\s<>"\']+|/(?!/)[^\s<>"\']*|[#][a-zA-Z0-9_-]*)\z~i'];
+        $requiredSafeNavUrlRule = ['required', 'string', 'max:255', 'regex:~^(?:https?://[^\s<>"\']+|/(?!/)[^\s<>"\']*|[#][a-zA-Z0-9_-]*)\z~i'];
+        $safeMediaUrlRule = ['nullable', 'string', 'max:500', 'regex:~^(?:https?://[^\s<>"\']+|/(?!/)[^\s<>"\']*)\z~i'];
 
         $validated = $request->validate([
             'app_name' => ['required', 'string', 'max:120'],
@@ -906,9 +973,9 @@ class ShowcaseManagementController extends Controller
             'site_hero_subtitle' => ['required', 'string', 'max:360'],
             'site_hero_cta_primary' => ['required', 'string', 'max:60'],
             'site_hero_cta_secondary' => ['required', 'string', 'max:60'],
-            'site_hero_image' => ['nullable', 'string', 'max:500'],
-            'site_hero_overlap_image' => ['nullable', 'string', 'max:500'],
-            'site_hero_video_url' => ['nullable', 'string', 'max:500'],
+            'site_hero_image' => $safeMediaUrlRule,
+            'site_hero_overlap_image' => $safeMediaUrlRule,
+            'site_hero_video_url' => $safeMediaUrlRule,
 
             'site_hero_image_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
             'site_hero_overlap_image_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
@@ -923,7 +990,7 @@ class ShowcaseManagementController extends Controller
             'site_about_focus_value' => ['required', 'string', 'max:120'],
             'site_about_workflow_label' => ['required', 'string', 'max:80'],
             'site_about_workflow_value' => ['required', 'string', 'max:120'],
-            'site_about_image' => ['nullable', 'string', 'max:500'],
+            'site_about_image' => $safeMediaUrlRule,
             'site_about_image_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
 
             'site_services_title' => ['required', 'string', 'max:80'],
@@ -932,8 +999,8 @@ class ShowcaseManagementController extends Controller
             'services.*.title' => ['required', 'string', 'max:120'],
             'services.*.description' => ['required', 'string', 'max:400'],
             'services.*.cta_label' => ['required', 'string', 'max:80'],
-            'services.*.link_url' => ['required', 'string', 'max:255'],
-            'services.*.image_url' => ['nullable', 'string', 'max:500'],
+            'services.*.link_url' => $requiredSafeNavUrlRule,
+            'services.*.image_url' => $safeMediaUrlRule,
             'service_image_files.*' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
 
             'site_work_section_title_main' => ['required', 'string', 'max:60'],
@@ -954,7 +1021,7 @@ class ShowcaseManagementController extends Controller
             'process_stages.*.num' => ['required', 'string', 'max:10'],
             'process_stages.*.title' => ['required', 'string', 'max:120'],
             'process_stages.*.description' => ['required', 'string', 'max:400'],
-            'process_stages.*.image_url' => ['nullable', 'string', 'max:500'],
+            'process_stages.*.image_url' => $safeMediaUrlRule,
             'process_image_files.*' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
 
             'site_testimonials_title' => ['required', 'string', 'max:80'],
@@ -970,7 +1037,7 @@ class ShowcaseManagementController extends Controller
             'site_studio_intro' => ['required', 'string', 'max:400'],
             'site_studio_body' => ['nullable', 'string', 'max:1200'],
             'site_studio_cta_label' => ['nullable', 'string', 'max:80'],
-            'site_studio_cta_url' => ['nullable', 'string', 'max:255'],
+            'site_studio_cta_url' => $safeNavUrlRule,
             'site_studio_main_caption' => ['nullable', 'string', 'max:200'],
             'site_studio_overlap_caption' => ['nullable', 'string', 'max:200'],
             'site_studio_team_title' => ['required', 'string', 'max:80'],
@@ -978,8 +1045,8 @@ class ShowcaseManagementController extends Controller
             'site_studio_journal_title' => ['required', 'string', 'max:80'],
             'site_studio_journal_cta' => ['required', 'string', 'max:60'],
             'site_studio_show_journal' => ['nullable', 'boolean'],
-            'site_studio_main_image' => ['nullable', 'string', 'max:500'],
-            'site_studio_overlap_image' => ['nullable', 'string', 'max:500'],
+            'site_studio_main_image' => $safeMediaUrlRule,
+            'site_studio_overlap_image' => $safeMediaUrlRule,
             'site_studio_main_image_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
             'site_studio_overlap_image_file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,gif,avif', 'max:20480'],
             'studio_highlights' => ['nullable', 'array', 'max:8'],
@@ -988,7 +1055,7 @@ class ShowcaseManagementController extends Controller
             'studio_team_members' => ['nullable', 'array', 'max:12'],
             'studio_team_members.*.name' => ['required_with:studio_team_members', 'string', 'max:120'],
             'studio_team_members.*.role' => ['nullable', 'string', 'max:120'],
-            'studio_team_members.*.avatar_url' => ['nullable', 'string', 'max:500'],
+            'studio_team_members.*.avatar_url' => $safeMediaUrlRule,
 
             'site_brands_custom_list' => ['nullable', 'string', 'max:1000'],
 
@@ -1009,32 +1076,37 @@ class ShowcaseManagementController extends Controller
             'site_studio_overlap_image_file' => 'site_studio_overlap_image',
         ];
 
-        foreach ($singleMediaUploads as $fileInput => $settingKey) {
-            if ($request->hasFile($fileInput)) {
-                $uploaded = $this->mediaManager->storeAsset($request->file($fileInput), null, auth()->id());
-                $validated[$settingKey] = $uploaded->url;
+        try {
+            foreach ($singleMediaUploads as $fileInput => $settingKey) {
+                if ($request->hasFile($fileInput)) {
+                    $uploaded = $this->mediaManager->storeAsset($request->file($fileInput), null, auth()->id());
+                    $validated[$settingKey] = $uploaded->url;
+                }
             }
-        }
 
-        $services = array_values($validated['services']);
-        foreach ($services as $idx => &$svc) {
-            if ($request->hasFile("service_image_files.{$idx}")) {
-                $uploaded = $this->mediaManager->storeAsset($request->file("service_image_files.{$idx}"), null, auth()->id());
-                $svc['image_url'] = $uploaded->url;
+            $services = array_values($validated['services']);
+            foreach ($services as $idx => &$svc) {
+                if ($request->hasFile("service_image_files.{$idx}")) {
+                    $uploaded = $this->mediaManager->storeAsset($request->file("service_image_files.{$idx}"), null, auth()->id());
+                    $svc['image_url'] = $uploaded->url;
+                }
+                $svc['link_url'] = SiteContentManager::sanitizeSafeUrl($svc['link_url'] ?? '/work') ?? '/work';
+                $svc['image_url'] = SiteContentManager::normalizeLocalMediaUrl($svc['image_url'] ?? '') ?? '';
             }
-            $svc['image_url'] = trim((string) ($svc['image_url'] ?? ''));
-        }
-        unset($svc);
+            unset($svc);
 
-        $stages = array_values($validated['process_stages']);
-        foreach ($stages as $idx => &$st) {
-            if ($request->hasFile("process_image_files.{$idx}")) {
-                $uploaded = $this->mediaManager->storeAsset($request->file("process_image_files.{$idx}"), null, auth()->id());
-                $st['image_url'] = $uploaded->url;
+            $stages = array_values($validated['process_stages']);
+            foreach ($stages as $idx => &$st) {
+                if ($request->hasFile("process_image_files.{$idx}")) {
+                    $uploaded = $this->mediaManager->storeAsset($request->file("process_image_files.{$idx}"), null, auth()->id());
+                    $st['image_url'] = $uploaded->url;
+                }
+                $st['image_url'] = SiteContentManager::normalizeLocalMediaUrl($st['image_url'] ?? '') ?? '';
             }
-            $st['image_url'] = trim((string) ($st['image_url'] ?? ''));
+            unset($st);
+        } catch (\RuntimeException $e) {
+            return back()->withInput()->withErrors(['site_hero_image_file' => $e->getMessage()]);
         }
-        unset($st);
 
         $testimonials = collect($request->input('testimonials', []))
             ->filter(fn ($row) => is_array($row) && filled(trim((string) ($row['quote'] ?? ''))))
@@ -1135,7 +1207,11 @@ class ShowcaseManagementController extends Controller
             'site_studio_overlap_caption',
         ] as $optStudioKey) {
             if (array_key_exists($optStudioKey, $validated)) {
-                SiteContentManager::set($optStudioKey, trim((string) ($validated[$optStudioKey] ?? '')), 'public_site');
+                $rawOptVal = trim((string) ($validated[$optStudioKey] ?? ''));
+                if ($optStudioKey === 'site_studio_cta_url') {
+                    $rawOptVal = \App\Services\SiteContentManager::sanitizeSafeUrl($rawOptVal) ?? '';
+                }
+                SiteContentManager::set($optStudioKey, $rawOptVal, 'public_site');
             }
         }
 

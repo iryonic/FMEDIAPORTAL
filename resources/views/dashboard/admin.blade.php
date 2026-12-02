@@ -116,11 +116,11 @@
                         </div>
                         <div class="min-w-0">
                             <span class="text-[14px] font-medium text-[#111114] block truncate">{{ $post->title }}</span>
-                            <span class="text-[12px] text-[#52525B] block tabular-nums">{{ $post->scheduled_at ? $post->scheduled_at->format('D, M d &bull; h:i A') : 'Scheduled' }}</span>
+                            <span class="text-[12px] text-[#52525B] block tabular-nums">{{ $post->scheduled_at ? ($post->scheduled_at->format('D, M d') . ' · ' . $post->scheduled_at->format('h:i A')) : 'Scheduled' }}</span>
                         </div>
                     </div>
                     <div class="flex items-center gap-1.5 flex-wrap shrink-0">
-                        @foreach($post->target_platforms as $p)
+                        @foreach($post->target_platforms ?? [] as $p)
                             <x-ui.platform-badge :platform="$p" />
                         @endforeach
                     </div>

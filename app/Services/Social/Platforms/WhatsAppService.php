@@ -59,9 +59,13 @@ class WhatsAppService extends BasePlatformService
 
         $token = $tokenRes->json()['access_token'];
 
-        $businessesRes = Http::withToken($token)->get('https://graph.facebook.com/v21.0/me/businesses', [
+        $businessesRes = $this->httpClient()->withToken($token)->get('https://graph.facebook.com/v21.0/me/businesses', [
             'fields' => 'id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}',
         ]);
+
+        if ($businessesRes->failed()) {
+            throw new \RuntimeException('Failed to discover WhatsApp Business Accounts: ' . $businessesRes->body());
+        }
 
         $businesses = $businessesRes->json()['data'] ?? [];
         $phoneNode = null;
@@ -143,9 +147,7 @@ class WhatsAppService extends BasePlatformService
 
         // Recipient Phone / Channel target in E.164 or JID format (e.g. 919810400108)
         $rawRecipient = trim((string) ($vSettings['recipient'] ?? ''));
-        $recipient = $rawRecipient !== ''
-            ? preg_replace('/[^\d]/', '', $rawRecipient)
-            : preg_replace('/[^\d]/', '', (string) ($account->account_username ?: $account->account_id));
+        $recipient = $rawRecipient !== '' ? preg_replace('/[^\d]/', '', $rawRecipient) : '';
 
         if ($recipient === '') {
             return [
@@ -154,8 +156,8 @@ class WhatsAppService extends BasePlatformService
             ];
         }
 
+        $broadcastMode = (string) ($vSettings['broadcast_mode'] ?? 'media_caption');
         $phoneNumberId = $account->account_id;
-        $firstMedia = $content->media->first();
         $firstVideo = $content->media->firstWhere('is_video', true);
         $firstImage = $content->media->firstWhere('is_image', true);
 
@@ -166,28 +168,27 @@ class WhatsAppService extends BasePlatformService
                 'to' => $recipient,
             ];
 
-            if ($firstVideo) {
+            if ($broadcastMode === 'text_preview' || (!$firstVideo && !$firstImage)) {
+                $payload['type'] = 'text';
+                $payload['text'] = [
+                    'preview_url' => true,
+                    'body' => mb_substr($text !== '' ? $text : ($firstVideo?->url ?? $firstImage?->url ?? ''), 0, 4096),
+                ];
+            } elseif ($firstVideo) {
                 $payload['type'] = 'video';
                 $payload['video'] = array_filter([
                     'link' => $firstVideo->url,
                     'caption' => $text !== '' ? mb_substr($text, 0, 1024) : null,
                 ]);
-            } elseif ($firstImage || ($firstMedia && !$firstMedia->is_video)) {
-                $img = $firstImage ?? $firstMedia;
+            } elseif ($firstImage) {
                 $payload['type'] = 'image';
                 $payload['image'] = array_filter([
-                    'link' => $img->url,
+                    'link' => $firstImage->url,
                     'caption' => $text !== '' ? mb_substr($text, 0, 1024) : null,
                 ]);
-            } else {
-                $payload['type'] = 'text';
-                $payload['text'] = [
-                    'preview_url' => true,
-                    'body' => mb_substr($text, 0, 4096),
-                ];
             }
 
-            $res = Http::withToken($token)
+            $res = $this->httpClient()->withToken($token)
                 ->post("https://graph.facebook.com/v21.0/{$phoneNumberId}/messages", $payload);
 
             if ($res->failed()) {
@@ -197,7 +198,10 @@ class WhatsAppService extends BasePlatformService
                 ];
             }
 
-            $messageId = (string) ($res->json()['messages'][0]['id'] ?? ('wamid.' . uniqid()));
+            $messageId = (string) ($res->json()['messages'][0]['id'] ?? '');
+            if ($messageId === '') {
+                return ['success' => false, 'error' => 'WhatsApp Cloud API did not return a message ID.'];
+            }
 
             return [
                 'success' => true,

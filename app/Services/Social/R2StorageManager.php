@@ -5,6 +5,7 @@ namespace App\Services\Social;
 use App\Models\ActivityLog;
 use App\Models\BlogPost;
 use App\Models\Content;
+use App\Models\ContentPlatformVariant;
 use App\Models\MediaAsset;
 use App\Models\PortfolioProject;
 use App\Models\SystemSetting;
@@ -21,11 +22,17 @@ class R2StorageManager
 {
     public const SETTING_KEY = 'r2_storage';
 
+    protected ?string $lastAppliedHash = null;
+
     /**
      * Resolve effective Cloudflare R2 configuration from encrypted DB settings,
      * falling back cleanly to config('filesystems.disks.r2') / .env.
+     *
+     * Always reads the current setting row so long-lived processes (route-cached
+     * controllers, queue workers, Octane, or multi-request suites) immediately reflect
+     * storage toggles or quota/credential updates made elsewhere.
      */
-    public function getConfig(): array
+    public function getConfig(bool $fresh = false): array
     {
         $db = [];
         try {
@@ -130,9 +137,10 @@ class R2StorageManager
     public function applyRuntimeConfig(bool $forceForget = false): void
     {
         $diskConfig = $this->buildDiskConfig();
+        $configHash = md5((string) json_encode($diskConfig));
         config(['filesystems.disks.r2' => $diskConfig]);
 
-        if ($forceForget) {
+        if ($forceForget || ($this->lastAppliedHash !== null && $this->lastAppliedHash !== $configHash)) {
             try {
                 $isFakeLocal = app('filesystem')->disk('r2') instanceof LocalFilesystemAdapter;
                 if (!$isFakeLocal) {
@@ -142,6 +150,8 @@ class R2StorageManager
                 Storage::forgetDisk('r2');
             }
         }
+
+        $this->lastAppliedHash = $configHash;
     }
 
     /**
@@ -149,23 +159,43 @@ class R2StorageManager
      */
     public function publicUrlForPath(string $path): string
     {
-        $cleanPath = ltrim($path, '/');
+        $cleanPath = ltrim(trim($path), '/');
+        if ($cleanPath === '') {
+            return '';
+        }
+
         $cfg = $this->getConfig();
 
         if ($cfg['public_url'] !== '') {
             return $cfg['public_url'] . '/' . $cleanPath;
         }
 
-        $this->applyRuntimeConfig();
+        return asset('storage/' . $cleanPath);
+    }
 
-        try {
-            return Storage::disk('r2')->url($cleanPath);
-        } catch (\Throwable $e) {
-            if ($cfg['endpoint'] !== '' && $cfg['bucket'] !== '') {
-                return $cfg['endpoint'] . '/' . $cfg['bucket'] . '/' . $cleanPath;
+    /**
+     * Guard external R2 endpoints against SSRF (loopback, private, link-local, non-HTTPS).
+     */
+    public function assertSafeRemoteEndpoint(string $url): void
+    {
+        $parts = parse_url(trim($url));
+        if (!is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || empty($parts['host'])) {
+            throw new \InvalidArgumentException('Cloudflare R2 URLs must use HTTPS with a valid public hostname.');
+        }
+
+        $host = strtolower(trim((string) $parts['host'], '[]'));
+        if ($host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            throw new \InvalidArgumentException('Private or internal hostnames are not allowed for Cloudflare R2 endpoints.');
+        }
+
+        $ips = filter_var($host, FILTER_VALIDATE_IP)
+            ? [$host]
+            : (app()->runningUnitTests() ? [] : (@gethostbynamel($host) ?: []));
+
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw new \InvalidArgumentException('Cloudflare R2 endpoints must not target loopback, private, or link-local IP ranges.');
             }
-
-            return asset('storage/' . $cleanPath);
         }
     }
 
@@ -174,7 +204,7 @@ class R2StorageManager
      */
     public function saveConfig(array $input, bool $clearSecret = false): array
     {
-        $existing = $this->getConfig();
+        $existing = $this->getConfig(fresh: true);
 
         $secret = $existing['secret_access_key'] ?? '';
         if ($clearSecret) {
@@ -225,8 +255,14 @@ class R2StorageManager
      */
     public function testConnection(array $overrides = []): array
     {
-        $saved = $this->getConfig();
+        $saved = $this->getConfig(fresh: true);
         $merged = array_merge($saved, array_filter($overrides, fn ($v) => $v !== null && $v !== ''));
+        if (!array_key_exists('endpoint', $overrides) || trim((string) ($overrides['endpoint'] ?? '')) === '') {
+            $acct = trim((string) ($merged['account_id'] ?? ''));
+            if ($acct !== '' && empty($overrides['endpoint'])) {
+                $merged['endpoint'] = "https://{$acct}.r2.cloudflarestorage.com";
+            }
+        }
 
         $diskConfig = $this->buildDiskConfig($merged);
         if (empty($diskConfig['key']) || empty($diskConfig['secret']) || empty($diskConfig['bucket']) || empty($diskConfig['endpoint'])) {
@@ -234,6 +270,16 @@ class R2StorageManager
                 'success' => false,
                 'latency_ms' => null,
                 'message' => 'Enter Access Key ID, Secret Access Key, Bucket Name, and Account ID / Endpoint first.',
+            ];
+        }
+
+        try {
+            $this->assertSafeRemoteEndpoint((string) $diskConfig['endpoint']);
+        } catch (\InvalidArgumentException $e) {
+            return [
+                'success' => false,
+                'latency_ms' => null,
+                'message' => $e->getMessage(),
             ];
         }
 
@@ -355,9 +401,19 @@ class R2StorageManager
                 $migrated++;
 
                 if ($deleteLocalAfterTransfer) {
-                    $localDisk->delete($asset->path);
-                    if ($asset->thumbnail_path && !str_starts_with($asset->thumbnail_path, 'http') && $localDisk->exists($asset->thumbnail_path)) {
-                        $localDisk->delete($asset->thumbnail_path);
+                    $escapedPath = $this->escapeLikeValue((string) $asset->path);
+                    $hasRawUrlRef = $asset->path && (
+                        SystemSetting::whereIn('group', ['public_site', 'general'])
+                            ->where('value', 'like', "%/storage/{$escapedPath}%")
+                            ->exists()
+                        || BlogPost::where('body', 'like', "%/storage/{$escapedPath}%")->exists()
+                    );
+
+                    if (!$hasRawUrlRef) {
+                        $localDisk->delete($asset->path);
+                        if ($asset->thumbnail_path && !str_starts_with($asset->thumbnail_path, 'http') && $localDisk->exists($asset->thumbnail_path)) {
+                            $localDisk->delete($asset->thumbnail_path);
+                        }
                     }
                 }
             } catch (\RuntimeException $quotaException) {
@@ -478,9 +534,8 @@ class R2StorageManager
         try {
             $totalBytes = 0;
             $objectCount = 0;
-            $prefix = trim((string) ($this->getConfig()['path_prefix'] ?? ''), '/');
 
-            foreach (Storage::disk('r2')->listContents($prefix, true) as $item) {
+            foreach (Storage::disk('r2')->listContents('', true) as $item) {
                 if ($item instanceof FileAttributes) {
                     $objectCount++;
                     $totalBytes += (int) ($item->fileSize() ?? 0);
@@ -536,6 +591,88 @@ class R2StorageManager
     }
 
     /**
+     * Escape SQL LIKE wildcard characters safely.
+     */
+    public function escapeLikeValue(string $value): string
+    {
+        return addcslashes($value, '%_\\');
+    }
+
+    /**
+     * Check whether an asset (or its URL/thumbnail) is referenced by any Public Site CMS slot,
+     * Blog article, Portfolio project, or Video showcase item.
+     */
+    public function isAssetReferencedInPublicSiteOrShowcase(MediaAsset $asset): bool
+    {
+        if (PortfolioProject::where('media_asset_id', $asset->id)
+            ->orWhereHas('content', fn ($q) => $q->whereHas('media', fn ($mq) => $mq->where('media_assets.id', $asset->id)))
+            ->exists()) {
+            return true;
+        }
+        if (VideoShowcase::where('media_asset_id', $asset->id)->orWhere('thumbnail_asset_id', $asset->id)->exists()) {
+            return true;
+        }
+        if (BlogPost::where('media_asset_id', $asset->id)->orWhere('video_asset_id', $asset->id)->exists()) {
+            return true;
+        }
+
+        $escapedPath = $asset->path ? $this->escapeLikeValue($asset->path) : '';
+        $escapedThumb = ($asset->thumbnail_path && !str_starts_with($asset->thumbnail_path, 'http'))
+            ? $this->escapeLikeValue($asset->thumbnail_path)
+            : '';
+
+        if ($escapedPath !== '') {
+            if (PortfolioProject::where('cover_url', 'like', "%{$escapedPath}%")->exists()) {
+                return true;
+            }
+            if (VideoShowcase::where('video_url', 'like', "%{$escapedPath}%")->orWhere('thumbnail_url', 'like', "%{$escapedPath}%")->exists()) {
+                return true;
+            }
+            if (BlogPost::where('cover_image_url', 'like', "%{$escapedPath}%")->orWhere('video_url', 'like', "%{$escapedPath}%")->exists()) {
+                return true;
+            }
+        }
+
+        $blogsWithExtras = BlogPost::query()
+            ->where(function ($q) use ($escapedPath, $escapedThumb) {
+                $q->where(function ($gq) {
+                    $gq->whereNotNull('gallery_media_ids')
+                        ->where('gallery_media_ids', '!=', '[]')
+                        ->where('gallery_media_ids', '!=', '');
+                });
+                if ($escapedPath !== '') {
+                    $q->orWhere('body', 'like', "%{$escapedPath}%");
+                }
+                if ($escapedThumb !== '') {
+                    $q->orWhere('body', 'like', "%{$escapedThumb}%");
+                }
+            })
+            ->get(['id', 'gallery_media_ids', 'body']);
+
+        foreach ($blogsWithExtras as $b) {
+            $galIds = array_map('intval', is_array($b->gallery_media_ids) ? $b->gallery_media_ids : []);
+            if (in_array((int) $asset->id, $galIds, true)) {
+                return true;
+            }
+            if ($asset->path && str_contains((string) $b->body, $asset->path)) {
+                return true;
+            }
+            if ($asset->thumbnail_path && str_contains((string) $b->body, $asset->thumbnail_path)) {
+                return true;
+            }
+        }
+
+        if ($escapedPath !== '' && SystemSetting::whereIn('group', ['public_site', 'general'])->where('value', 'like', "%{$escapedPath}%")->exists()) {
+            return true;
+        }
+        if ($escapedThumb !== '' && SystemSetting::whereIn('group', ['public_site', 'general'])->where('value', 'like', "%{$escapedThumb}%")->exists()) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * Determine whether an R2 MediaAsset is completely done publishing and safe to delete
      * without affecting queued/scheduled/draft posts or any live website/blog showcase.
      */
@@ -568,32 +705,19 @@ class R2StorageManager
             }
         }
 
-        // Protect all files used on Website Showcase, Portfolio, Videos, Blogs, or CMS slots
-        if (PortfolioProject::where('media_asset_id', $asset->id)->exists()) {
-            return false;
-        }
-        if (VideoShowcase::where('media_asset_id', $asset->id)->orWhere('thumbnail_asset_id', $asset->id)->exists()) {
-            return false;
-        }
-        if (BlogPost::where('media_asset_id', $asset->id)->orWhere('video_asset_id', $asset->id)->exists()) {
-            return false;
-        }
-
-        $blogsWithExtras = BlogPost::whereNotNull('gallery_media_ids')
-            ->orWhere('body', 'like', '%' . $asset->path . '%')
-            ->get(['id', 'gallery_media_ids', 'body']);
-
-        foreach ($blogsWithExtras as $b) {
-            $galIds = array_map('intval', is_array($b->gallery_media_ids) ? $b->gallery_media_ids : []);
-            if (in_array((int) $asset->id, $galIds, true)) {
-                return false;
-            }
-            if ($asset->path && str_contains((string) $b->body, $asset->path)) {
+        // Also guard platform variants referencing this asset on any non-published content
+        $variantsWithAsset = ContentPlatformVariant::with('content')
+            ->whereNotNull('media_ids')
+            ->where('media_ids', '!=', '[]')
+            ->get(['id', 'content_id', 'media_ids']);
+        foreach ($variantsWithAsset as $variant) {
+            $ids = array_map('intval', is_array($variant->media_ids) ? $variant->media_ids : []);
+            if (in_array((int) $asset->id, $ids, true) && $variant->content && $variant->content->status !== 'published') {
                 return false;
             }
         }
 
-        if ($asset->path && SystemSetting::where('group', 'site')->where('value', 'like', '%' . $asset->path . '%')->exists()) {
+        if ($this->isAssetReferencedInPublicSiteOrShowcase($asset)) {
             return false;
         }
 
@@ -619,9 +743,15 @@ class R2StorageManager
      */
     public function purgeAssetFile(MediaAsset $asset): int
     {
-        if ($asset->purged_at !== null) {
+        $claimed = MediaAsset::where('id', $asset->id)
+            ->whereNull('purged_at')
+            ->update(['purged_at' => now()]);
+
+        if ($claimed === 0) {
             return 0;
         }
+
+        $asset->refresh();
 
         $diskName = $asset->disk ?: 'r2';
         if ($diskName === 'r2') {
@@ -637,10 +767,7 @@ class R2StorageManager
             $disk->delete($asset->thumbnail_path);
         }
 
-        $freedBytes = (int) $asset->file_size;
-        $asset->update(['purged_at' => now()]);
-
-        return $freedBytes;
+        return (int) $asset->file_size;
     }
 
     /**
@@ -662,6 +789,9 @@ class R2StorageManager
 
         foreach ($candidates as $asset) {
             if ($triggerContent && !$this->isEligibleForPublishedPurge($asset, respectDelay: !$manualSweep)) {
+                continue;
+            }
+            if ($asset->purged_at !== null) {
                 continue;
             }
             $freedBytes += $this->purgeAssetFile($asset);

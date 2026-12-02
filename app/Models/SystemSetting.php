@@ -20,6 +20,16 @@ class SystemSetting extends Model
         'is_encrypted' => 'boolean',
     ];
 
+    public function toArray(): array
+    {
+        $array = parent::toArray();
+        if ($this->is_encrypted) {
+            $array['value'] = '[REDACTED]';
+        }
+
+        return $array;
+    }
+
     public static function get(string $key, $default = null)
     {
         $setting = static::where('key', $key)->first();

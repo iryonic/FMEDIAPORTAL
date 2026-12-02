@@ -71,6 +71,16 @@ class SocialAccount extends Model
         }
     }
 
+    public function getDecryptedRefreshTokenAttribute(): ?string
+    {
+        if (!$this->refresh_token) return null;
+        try {
+            return decrypt($this->refresh_token);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
     public function setAccessTokenEncrypted(?string $token): void
     {
         $this->access_token = $token ? encrypt($token) : null;

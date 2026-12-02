@@ -28,54 +28,113 @@ class PublishingManager
      */
     public function dispatchContent(Content $content, bool $immediate = false): array
     {
-        $targets = $content->target_platforms ?? [];
+        $targets = array_values(array_unique(array_filter($content->target_platforms ?? [])));
         if (empty($targets)) {
             return ['success' => false, 'message' => 'No target platforms selected.'];
         }
 
         $jobsCreated = [];
+        $previousStatus = $content->status;
+        $hasExistingPublished = false;
 
-        DB::transaction(function () use ($content, $targets, $immediate, &$jobsCreated) {
-            // Find active connected accounts for each target platform
+        DB::transaction(function () use ($content, $targets, $immediate, $previousStatus, &$jobsCreated, &$hasExistingPublished) {
+            // Cancel non-published pending jobs for platforms removed from targets
+            PublishingJob::where('content_id', $content->id)
+                ->whereNotIn('platform_slug', $targets)
+                ->whereIn('status', ['queued', 'scheduled', 'failed'])
+                ->update(['status' => 'cancelled', 'locked_at' => null]);
+
+            $accountsBySlug = SocialAccount::whereIn('platform_slug', $targets)
+                ->whereIn('connection_status', ['connected', 'expiring'])
+                ->orderBy('id')
+                ->get()
+                ->keyBy('platform_slug');
+
+            $targetTime = $immediate ? now() : ($content->scheduled_at ?? now());
+            $targetJobStatus = $immediate ? 'queued' : 'scheduled';
+
             foreach ($targets as $platformSlug) {
-                $account = SocialAccount::where('platform_slug', $platformSlug)
-                    ->whereIn('connection_status', ['connected', 'expiring'])
-                    ->first();
-
+                $account = $accountsBySlug->get($platformSlug);
                 if (!$account) {
                     continue;
                 }
 
-                // Create or find publishing job for this content & account
-                $job = PublishingJob::firstOrCreate([
-                    'content_id' => $content->id,
-                    'social_account_id' => $account->id,
-                ], [
-                    'platform_slug' => $platformSlug,
-                    'status' => $immediate ? 'queued' : 'scheduled',
-                    'scheduled_at' => $immediate ? now() : $content->scheduled_at ?? now(),
-                    'attempts' => 0,
-                    'max_attempts' => 3,
-                ]);
+                $job = PublishingJob::where('content_id', $content->id)
+                    ->where('social_account_id', $account->id)
+                    ->first();
+
+                if ($job) {
+                    if ($job->status === 'published') {
+                        $hasExistingPublished = true;
+                        continue;
+                    }
+                    if ($job->status === 'processing') {
+                        $jobsCreated[] = $job;
+                        continue;
+                    }
+                    $job->update([
+                        'platform_slug' => $platformSlug,
+                        'status' => $targetJobStatus,
+                        'scheduled_at' => $targetTime,
+                        'attempts' => 0,
+                        'error_message' => null,
+                        'locked_at' => null,
+                    ]);
+                } else {
+                    $job = PublishingJob::create([
+                        'content_id' => $content->id,
+                        'social_account_id' => $account->id,
+                        'platform_slug' => $platformSlug,
+                        'status' => $targetJobStatus,
+                        'scheduled_at' => $targetTime,
+                        'attempts' => 0,
+                        'max_attempts' => 3,
+                    ]);
+                }
 
                 $jobsCreated[] = $job;
 
                 if ($immediate) {
-                    PublishContentToSocialJob::dispatch($job->id);
+                    PublishContentToSocialJob::dispatch($job->id)->afterCommit();
                 }
             }
 
-            $content->status = $immediate ? 'publishing' : 'scheduled';
-            $content->save();
+            if (empty($jobsCreated) && !$hasExistingPublished) {
+                $content->status = 'failed';
+                $content->save();
 
-            ContentStatusHistory::create([
-                'content_id' => $content->id,
-                'user_id' => auth()->id(),
-                'from_status' => 'approved',
-                'to_status' => $content->status,
-                'note' => $immediate ? 'Enqueued for immediate multi-platform publishing.' : 'Scheduled for future publication.',
-            ]);
+                ContentStatusHistory::create([
+                    'content_id' => $content->id,
+                    'user_id' => auth()->id(),
+                    'from_status' => $previousStatus,
+                    'to_status' => 'failed',
+                    'note' => 'Dispatch aborted: no connected social accounts matched the selected platforms.',
+                ]);
+
+                return;
+            }
+
+            if (!empty($jobsCreated)) {
+                $content->status = $immediate ? 'publishing' : 'scheduled';
+                $content->save();
+
+                ContentStatusHistory::create([
+                    'content_id' => $content->id,
+                    'user_id' => auth()->id(),
+                    'from_status' => $previousStatus,
+                    'to_status' => $content->status,
+                    'note' => $immediate ? 'Enqueued for immediate multi-platform publishing.' : 'Scheduled for future publication.',
+                ]);
+            }
         });
+
+        if (empty($jobsCreated) && !$hasExistingPublished) {
+            return [
+                'success' => false,
+                'jobs_count' => 0,
+                'message' => 'No connected social accounts found for the targeted platforms.',
+            ];
+        }
 
         return [
             'success' => true,
@@ -85,25 +144,77 @@ class PublishingManager
     }
 
     /**
-     * Execute publishing of an individual destination job
+     * Execute publishing of an individual destination job with atomic row locking.
      */
     public function executeJob(PublishingJob $job): array
     {
-        // 1. Lock job to avoid duplicate publishing race conditions
-        if ($job->locked_at && $job->locked_at->diffInMinutes(now()) < 5) {
-            return ['success' => false, 'error' => 'Job currently locked by another worker.'];
+        $acquired = DB::transaction(function () use ($job) {
+            $locked = PublishingJob::where('id', $job->id)->lockForUpdate()->first();
+            if (!$locked) {
+                return ['acquired' => false, 'reason' => 'Publishing job no longer exists.', 'skipped' => true];
+            }
+
+            if (in_array($locked->status, ['published', 'cancelled'], true)) {
+                return ['acquired' => false, 'reason' => "Job already {$locked->status}.", 'skipped' => true];
+            }
+
+            if ($locked->status === 'processing' && $locked->locked_at && $locked->locked_at->diffInMinutes(now()) < 5) {
+                return ['acquired' => false, 'reason' => 'Job currently locked by another worker.', 'skipped' => true];
+            }
+
+            if ($locked->attempts >= $locked->max_attempts) {
+                $locked->update([
+                    'status' => 'failed',
+                    'locked_at' => null,
+                    'error_message' => $locked->error_message ?: 'Maximum retry attempts exceeded.',
+                ]);
+                return ['acquired' => false, 'reason' => 'Maximum retry attempts exceeded.', 'skipped' => true];
+            }
+
+            $locked->forceFill([
+                'locked_at' => now(),
+                'attempts' => $locked->attempts + 1,
+                'status' => 'processing',
+            ])->save();
+
+            return ['acquired' => true, 'job' => $locked];
+        });
+
+        if (!$acquired['acquired']) {
+            return [
+                'success' => false,
+                'skipped' => $acquired['skipped'] ?? true,
+                'error' => $acquired['reason'] ?? 'Unable to acquire publishing lock.',
+            ];
         }
 
-        $job->locked_at = now();
-        $job->attempts += 1;
-        $job->status = 'processing';
-        $job->save();
-
+        $job = $acquired['job'];
         $account = $job->socialAccount;
         $content = $job->content;
 
+        if (!$content || !$account) {
+            $job->update([
+                'status' => 'cancelled',
+                'locked_at' => null,
+                'error_message' => 'Target content or social account was deleted or disconnected.',
+            ]);
+            $this->syncContentOverallStatus($content);
+
+            return [
+                'success' => false,
+                'skipped' => true,
+                'error' => $job->error_message,
+            ];
+        }
+
         try {
             $service = $this->accountManager->getPlatform($job->platform_slug);
+
+            // Attempt transparent inline refresh if token is expired or expiring within 5 minutes
+            if ($account->token_expires_at && $account->token_expires_at->lte(now()->addMinutes(5))) {
+                $service->refreshToken($account);
+                $account->refresh();
+            }
 
             // Execute platform adapter publishing
             $result = $service->publish($account, $content, $job);
@@ -165,20 +276,31 @@ class PublishingManager
     /**
      * Compute aggregated status for content based on destination jobs
      */
-    public function syncContentOverallStatus(Content $content): void
+    public function syncContentOverallStatus(?Content $content): void
     {
+        if (!$content) {
+            return;
+        }
+
         $content->unsetRelation('publishingJobs');
         $jobs = $content->publishingJobs;
         if ($jobs->isEmpty()) return;
 
-        $statuses = $jobs->pluck('status')->unique();
+        $activeJobs = $jobs->reject(fn ($j) => $j->status === 'cancelled');
+        if ($activeJobs->isEmpty()) {
+            $content->status = 'cancelled';
+            $content->save();
+            return;
+        }
+
+        $statuses = $activeJobs->pluck('status')->unique();
 
         if ($statuses->count() === 1 && $statuses->first() === 'published') {
             $content->status = 'published';
             $content->published_at = now();
-        } elseif ($statuses->contains('published') && ($statuses->contains('failed') || $statuses->contains('queued'))) {
+        } elseif ($statuses->contains('published')) {
             $content->status = 'partially_published';
-        } elseif ($statuses->every(fn($s) => $s === 'failed')) {
+        } elseif ($statuses->every(fn ($s) => $s === 'failed')) {
             $content->status = 'failed';
         }
 
@@ -190,14 +312,27 @@ class PublishingManager
     }
 
     /**
-     * Retry a failed publishing job
+     * Retry a failed publishing job safely
      */
     public function retryJob(PublishingJob $job): array
     {
+        if (in_array($job->status, ['published', 'processing'], true)) {
+            return ['success' => false, 'message' => 'Cannot re-queue a job that is already published or currently processing.'];
+        }
+
+        if (!$job->content || !$job->socialAccount) {
+            return ['success' => false, 'message' => 'Cannot retry job because its content or connected social account is missing.'];
+        }
+
         $job->status = 'queued';
+        $job->attempts = 0;
         $job->error_message = null;
         $job->locked_at = null;
         $job->save();
+
+        if (in_array($job->content->status, ['failed', 'cancelled'], true)) {
+            $job->content->update(['status' => 'publishing']);
+        }
 
         PublishContentToSocialJob::dispatch($job->id);
 
@@ -209,12 +344,15 @@ class PublishingManager
      */
     public function cancelJob(PublishingJob $job): array
     {
-        if (in_array($job->status, ['published', 'processing'])) {
+        if (in_array($job->status, ['published', 'processing'], true)) {
             return ['success' => false, 'message' => 'Cannot cancel job currently processing or already published.'];
         }
 
         $job->status = 'cancelled';
+        $job->locked_at = null;
         $job->save();
+
+        $this->syncContentOverallStatus($job->content);
 
         return ['success' => true, 'message' => 'Publishing job cancelled.'];
     }

@@ -35,7 +35,14 @@ class PublishContentToSocialJob implements ShouldQueue
             return;
         }
 
-        $manager->executeJob($publishingJob);
+        $result = $manager->executeJob($publishingJob);
+
+        if (!($result['success'] ?? false) && !($result['skipped'] ?? false)) {
+            $fresh = $publishingJob->fresh();
+            if ($fresh && $fresh->status === 'queued' && $this->job) {
+                $this->release($this->backoff);
+            }
+        }
     }
 }
 

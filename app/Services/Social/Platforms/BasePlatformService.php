@@ -5,27 +5,44 @@ namespace App\Services\Social\Platforms;
 use App\Models\SocialPlatform;
 use App\Models\SystemSetting;
 use App\Services\Social\Contracts\SocialPlatformInterface;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Http;
 
 abstract class BasePlatformService implements SocialPlatformInterface
 {
     protected ?SocialPlatform $platformModel = null;
+    protected bool $platformLoaded = false;
 
-    public function __construct()
+    protected function getPlatformModel(): ?SocialPlatform
     {
-        $this->platformModel = SocialPlatform::where('slug', $this->getPlatformSlug())->first();
+        if (!$this->platformLoaded) {
+            $this->platformLoaded = true;
+            $this->platformModel = SocialPlatform::where('slug', $this->getPlatformSlug())->first();
+        }
+
+        return $this->platformModel;
+    }
+
+    protected function httpClient(int $timeout = 15): PendingRequest
+    {
+        return Http::timeout($timeout)->connectTimeout(5);
     }
 
     public function getCredentials(): array
     {
-        // First check database encrypted settings
+        // First check database encrypted settings (only when complete with secret)
         $dbCreds = SystemSetting::get('oauth_' . $this->getPlatformSlug(), []);
-        if (!empty($dbCreds) && !empty($dbCreds['client_id'])) {
+        if (is_array($dbCreds) && !empty($dbCreds['client_id']) && !empty($dbCreds['client_secret'])) {
             return $dbCreds;
         }
 
         // Then check platform model credentials
-        if ($this->platformModel && !empty($this->platformModel->decrypted_credentials)) {
-            return $this->platformModel->decrypted_credentials;
+        $platformModel = $this->getPlatformModel();
+        if ($platformModel && !empty($platformModel->decrypted_credentials)) {
+            $mCreds = $platformModel->decrypted_credentials;
+            if (!empty($mCreds['client_id']) && !empty($mCreds['client_secret'])) {
+                return $mCreds;
+            }
         }
 
         // Finally fallback to config/services.php or env

@@ -12,6 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
@@ -57,15 +58,16 @@ class MediaLibraryController extends Controller
             }
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('original_name', 'like', "%{$search}%")
-                  ->orWhere('alt_text', 'like', "%{$search}%")
-                  ->orWhere('tags', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('original_name', 'like', "%{$escaped}%")
+                  ->orWhere('alt_text', 'like', "%{$escaped}%")
+                  ->orWhere('tags', 'like', "%{$escaped}%");
             });
         }
 
-        $sort = $request->input('sort', 'latest');
+        $sort = $request->string('sort', 'latest')->trim()->value();
         match ($sort) {
             'largest' => $query->orderByDesc('file_size'),
             'popular' => $query->orderByDesc('usage_count'),
@@ -74,6 +76,7 @@ class MediaLibraryController extends Controller
         };
 
         $assets = $query->paginate(24)->withQueryString();
+        $assets->each(fn ($a) => $a->user?->makeHidden(['email', 'phone', 'notification_preferences', 'email_verified_at', 'last_login_at']));
         $totalStorageBytes = MediaAsset::whereNull('purged_at')->sum('file_size');
         $totalAssetsCount = MediaAsset::whereNull('purged_at')->count();
         $imageCount = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'image/%')->count();
@@ -188,7 +191,7 @@ class MediaLibraryController extends Controller
         $maxBytes = $maxMb * 1024 * 1024;
 
         $validated = $request->validate([
-            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}\z/'],
             'chunk_index' => ['required', 'integer', 'min:0', 'max:500'],
             'total_chunks' => ['required', 'integer', 'min:1', 'max:500'],
             'original_name' => ['required', 'string', 'max:255'],
@@ -220,12 +223,40 @@ class MediaLibraryController extends Controller
 
         $sessionKey = auth()->id() . '_' . $validated['upload_id'];
         $chunkRoot = storage_path('app' . DIRECTORY_SEPARATOR . 'chunks');
-        File::ensureDirectoryExists($chunkRoot);
+        $sessionDir = $chunkRoot . DIRECTORY_SEPARATOR . $sessionKey;
+        File::ensureDirectoryExists($sessionDir);
 
-        $partPrefix = $chunkRoot . DIRECTORY_SEPARATOR . $sessionKey . '_part_';
-        $request->file('chunk')->move($chunkRoot, $sessionKey . '_part_' . $chunkIndex);
+        $chunkFile = $request->file('chunk');
+        if (!$chunkFile || !$chunkFile->isValid()) {
+            return response()->json(['message' => 'Uploaded chunk payload is invalid or incomplete.'], 422);
+        }
+
+        $partPath = $sessionDir . DIRECTORY_SEPARATOR . 'part_' . $chunkIndex;
+        $srcHandle = @fopen($chunkFile->getRealPath(), 'rb');
+        $dstHandle = @fopen($partPath, 'wb');
+        if (!$srcHandle || !$dstHandle) {
+            if (is_resource($srcHandle)) {
+                fclose($srcHandle);
+            }
+            if (is_resource($dstHandle)) {
+                fclose($dstHandle);
+            }
+            throw new \RuntimeException("Unable to store upload chunk #{$chunkIndex}.");
+        }
+        stream_copy_to_stream($srcHandle, $dstHandle);
+        fclose($srcHandle);
+        fclose($dstHandle);
 
         if ($chunkIndex < $totalChunks - 1) {
+            $accumulatedBytes = 0;
+            foreach (glob($sessionDir . DIRECTORY_SEPARATOR . 'part_*') ?: [] as $existingPart) {
+                $accumulatedBytes += (int) (@filesize($existingPart) ?: 0);
+            }
+            if ($accumulatedBytes > $maxBytes) {
+                $this->cleanupChunkDirectory($sessionDir);
+                return response()->json(['message' => "Uploaded chunks exceed the {$maxMb} MB limit."], 422);
+            }
+
             return response()->json([
                 'success' => true,
                 'completed' => false,
@@ -233,106 +264,158 @@ class MediaLibraryController extends Controller
             ]);
         }
 
-        $assembledPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sh_chunk_' . $sessionKey . '.' . $extension;
-        try {
-            $outHandle = fopen($assembledPath, 'wb');
-            if (!$outHandle) {
-                throw new \RuntimeException('Could not allocate temporary upload stream.');
-            }
+        return Cache::lock('chunk_assemble_' . $sessionKey, 30)->block(10, function () use ($sessionDir, $sessionKey, $totalChunks, $extension, $maxBytes, $maxMb, $validated, $safeName, $request) {
+            $assembledPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sh_chunk_' . $sessionKey . '.' . $extension;
+            $shouldCleanupAll = false;
 
             try {
-                for ($i = 0; $i < $totalChunks; $i++) {
-                    $part = $partPrefix . $i;
-                    if (!is_file($part)) {
-                        return response()->json(['message' => "Missing upload chunk #{$i}."], 422);
-                    }
-                    $inHandle = fopen($part, 'rb');
-                    if ($inHandle) {
+                $outHandle = @fopen($assembledPath, 'wb');
+                if (!$outHandle) {
+                    throw new \RuntimeException('Could not allocate temporary upload stream.');
+                }
+
+                try {
+                    for ($i = 0; $i < $totalChunks; $i++) {
+                        $part = $sessionDir . DIRECTORY_SEPARATOR . 'part_' . $i;
+                        if (!is_file($part)) {
+                            return response()->json(['message' => "Missing upload chunk #{$i}."], 422);
+                        }
+                        $inHandle = @fopen($part, 'rb');
+                        if (!$inHandle) {
+                            throw new \RuntimeException("Unable to read upload chunk #{$i}.");
+                        }
                         stream_copy_to_stream($inHandle, $outHandle);
                         fclose($inHandle);
                     }
-                    @unlink($part);
+                } finally {
+                    fclose($outHandle);
                 }
-            } finally {
-                fclose($outHandle);
-            }
 
-            clearstatcache(true, $assembledPath);
-            $actualSize = filesize($assembledPath) ?: 0;
-            if ($actualSize < 1 || $actualSize > $maxBytes) {
-                return response()->json([
-                    'message' => "Assembled file size exceeds the {$maxMb} MB studio limit.",
-                ], 422);
-            }
+                $shouldCleanupAll = true;
+                clearstatcache(true, $assembledPath);
+                $actualSize = filesize($assembledPath) ?: 0;
+                if ($actualSize < 1 || $actualSize > $maxBytes || $actualSize !== (int) $validated['total_size']) {
+                    return response()->json([
+                        'message' => "Assembled file size ({$actualSize} B) did not match declared upload size or exceeded the {$maxMb} MB studio limit.",
+                    ], 422);
+                }
 
-            $detectedMime = @mime_content_type($assembledPath) ?: ($validated['mime_type'] ?? 'application/octet-stream');
-            $blockedMimes = ['text/html', 'application/x-httpd-php', 'text/x-php', 'application/javascript', 'text/javascript', 'application/x-dosexec'];
-            $headBytes = strtolower(ltrim((string) @file_get_contents($assembledPath, false, null, 0, 128)));
-            if (
-                in_array(strtolower($detectedMime), $blockedMimes, true) ||
-                str_starts_with($headBytes, '<?php') ||
-                str_starts_with($headBytes, '<!doctype') ||
-                str_starts_with($headBytes, '<html') ||
-                str_starts_with($headBytes, '<script')
-            ) {
-                return response()->json(['message' => 'Unsupported binary content detected.'], 422);
-            }
+                $detectedMime = strtolower((string) (@mime_content_type($assembledPath) ?: 'application/octet-stream'));
+                $blockedMimes = [
+                    'image/svg+xml', 'text/html', 'text/xml', 'application/xml', 'application/xhtml+xml',
+                    'application/javascript', 'text/javascript', 'application/x-httpd-php', 'text/x-php',
+                    'application/x-dosexec', 'application/x-executable', 'application/pdf', 'application/zip',
+                ];
+                $headBytes = strtolower(ltrim((string) @file_get_contents($assembledPath, false, null, 0, 512)));
+                if (
+                    in_array($detectedMime, $blockedMimes, true) ||
+                    str_contains($headBytes, '<?php') ||
+                    str_contains($headBytes, '<?=') ||
+                    str_contains($headBytes, '<!doctype') ||
+                    str_contains($headBytes, '<html') ||
+                    str_contains($headBytes, '<script') ||
+                    str_contains($headBytes, '<svg') ||
+                    str_contains($headBytes, '<?xml')
+                ) {
+                    return response()->json(['message' => 'Unsupported binary content detected.'], 422);
+                }
 
-            $uploadedFile = new UploadedFile(
-                $assembledPath,
-                $safeName,
-                $validated['mime_type'] ?: $detectedMime,
-                UPLOAD_ERR_OK,
-                true
-            );
-
-            $folderId = $validated['folder_id'] ?? null;
-            $rawTags = !empty($validated['tags'])
-                ? array_filter(array_map('trim', preg_split('/[,#\s]+/', $validated['tags'])))
-                : [];
-
-            try {
-                $asset = $this->mediaManager->storeAsset(
-                    $uploadedFile,
-                    $folderId ? (int) $folderId : null,
-                    null,
-                    [
-                        'asset_kind' => $validated['asset_kind'] ?? 'auto',
-                        'alt_text' => $validated['alt_text'] ?? null,
-                        'tags' => $rawTags,
-                    ]
+                $uploadedFile = new UploadedFile(
+                    $assembledPath,
+                    $safeName,
+                    $detectedMime,
+                    UPLOAD_ERR_OK,
+                    true
                 );
-            } catch (\RuntimeException $e) {
+
+                $folderId = $validated['folder_id'] ?? null;
+                $rawTags = !empty($validated['tags'])
+                    ? array_filter(array_map('trim', preg_split('/[,#\s]+/', $validated['tags'])))
+                    : [];
+
+                try {
+                    $asset = $this->mediaManager->storeAsset(
+                        $uploadedFile,
+                        $folderId ? (int) $folderId : null,
+                        null,
+                        [
+                            'asset_kind' => $validated['asset_kind'] ?? 'auto',
+                            'alt_text' => $validated['alt_text'] ?? null,
+                            'tags' => $rawTags,
+                        ]
+                    );
+                } catch (\RuntimeException $e) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $e->getMessage(),
+                    ], 422);
+                }
+                $asset->refresh();
+
+                ActivityLog::create([
+                    'user_id' => auth()->id(),
+                    'event' => 'media_uploaded',
+                    'description' => "Uploaded asset '{$asset->original_name}' ({$asset->formatted_size}) via chunked stream.",
+                    'subject_type' => MediaAsset::class,
+                    'subject_id' => $asset->id,
+                    'ip_address' => $request->ip(),
+                    'user_agent' => $request->userAgent(),
+                ]);
+
                 return response()->json([
-                    'success' => false,
-                    'message' => $e->getMessage(),
-                ], 422);
+                    'success' => true,
+                    'completed' => true,
+                    'message' => "Uploaded '{$asset->original_name}' cleanly.",
+                    'asset' => $asset,
+                    'assets' => [$asset],
+                ]);
+            } finally {
+                unset($uploadedFile);
+                if (function_exists('gc_collect_cycles')) {
+                    gc_collect_cycles();
+                }
+                @unlink($assembledPath);
+                if ($shouldCleanupAll) {
+                    $this->cleanupChunkDirectory($sessionDir);
+                }
             }
-            $asset->refresh();
+        });
+    }
 
-            ActivityLog::create([
-                'user_id' => auth()->id(),
-                'event' => 'media_uploaded',
-                'description' => "Uploaded asset '{$asset->original_name}' ({$asset->formatted_size}) via chunked stream.",
-                'subject_type' => MediaAsset::class,
-                'subject_id' => $asset->id,
-                'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
-            ]);
+    /**
+     * Remove a temporary chunk session directory cleanly without leaving
+     * FilesystemIterator handles behind on Windows filesystems.
+     */
+    private function cleanupChunkDirectory(string $sessionDir): void
+    {
+        if (!is_dir($sessionDir)) {
+            return;
+        }
 
-            return response()->json([
-                'success' => true,
-                'completed' => true,
-                'message' => "Uploaded '{$asset->original_name}' cleanly.",
-                'asset' => $asset,
-                'assets' => [$asset],
-            ]);
-        } finally {
-            unset($uploadedFile);
-            @unlink($assembledPath);
-            for ($i = 0; $i < $totalChunks; $i++) {
-                @unlink($partPrefix . $i);
+        $entries = @scandir($sessionDir);
+        if (is_array($entries)) {
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $child = $sessionDir . DIRECTORY_SEPARATOR . $entry;
+                if (is_dir($child) && !is_link($child)) {
+                    $this->cleanupChunkDirectory($child);
+                } else {
+                    @unlink($child);
+                }
             }
+        }
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            clearstatcache(true, $sessionDir);
+            if (!is_dir($sessionDir) || @rmdir($sessionDir)) {
+                return;
+            }
+            if (function_exists('gc_collect_cycles')) {
+                gc_collect_cycles();
+            }
+            usleep(20000);
         }
     }
 
@@ -475,7 +558,7 @@ class MediaLibraryController extends Controller
     {
         Gate::authorize('viewAny', MediaAsset::class);
 
-        $live = $request->boolean('live', true);
+        $live = $request->boolean('live', false) && auth()->user()->hasAnyRole(['Super Admin', 'Admin']);
 
         return response()->json([
             'success' => true,

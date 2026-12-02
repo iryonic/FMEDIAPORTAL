@@ -21,7 +21,7 @@ class SecurityHeaders
         $response->headers->set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
         $response->headers->set('X-Permitted-Cross-Domain-Policies', 'none');
 
-        if ($request->is('login', 'forgot-password', 'reset-password*', 'settings*')) {
+        if ($request->is('login', 'forgot-password', 'reset-password*', 'settings*', 'team*')) {
             $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
             $response->headers->set('Pragma', 'no-cache');
         }

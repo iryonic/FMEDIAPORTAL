@@ -15,10 +15,10 @@
     <!-- Review Header & Desktop Action Group -->
     <div class="hub-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div class="flex items-center gap-3 min-w-0">
-            <img src="{{ $content->author->avatar_url }}" alt="" class="w-10 h-10 rounded-full object-cover border border-[#E4E4E7] shrink-0">
+            <img src="{{ $content->author?->avatar_url }}" alt="" class="w-10 h-10 rounded-full object-cover border border-[#E4E4E7] shrink-0">
             <div class="min-w-0">
-                <span class="font-semibold text-[15px] text-[#111114] block truncate">{{ $content->author->name }}</span>
-                <span class="text-[12px] text-[#52525B] tabular-nums">Submitted {{ $content->created_at->format('M d, Y &bull; h:i A') }}</span>
+                <span class="font-semibold text-[15px] text-[#111114] block truncate">{{ $content->author?->name ?? 'Former Staff' }}</span>
+                <span class="text-[12px] text-[#52525B] tabular-nums">Submitted {{ $content->created_at->format('M d, Y') }} &bull; {{ $content->created_at->format('h:i A') }}</span>
             </div>
         </div>
 
@@ -68,7 +68,7 @@
                 @endif
 
                 <div class="flex flex-wrap items-center gap-1.5 pt-1">
-                    @foreach($content->target_platforms as $p)
+                    @foreach($content->target_platforms ?? [] as $p)
                         <x-ui.platform-badge :platform="$p" />
                     @endforeach
                 </div>
@@ -102,7 +102,7 @@
                                 :class="activeTab === 'master' ? 'bg-[#111114] text-[#FFD426]' : 'text-[#52525B] hover:bg-[#ECECEE]'">
                             Master copy
                         </button>
-                        @foreach($content->target_platforms as $p)
+                        @foreach($content->target_platforms ?? [] as $p)
                         <button type="button" @click="activeTab = '{{ $p }}'"
                                 class="min-h-[34px] px-3 rounded-[8px] text-[12px] font-medium capitalize shrink-0 transition-colors"
                                 :class="activeTab === '{{ $p }}' ? 'bg-[#111114] text-[#FFD426]' : 'text-[#52525B] hover:bg-[#ECECEE]'">
@@ -123,13 +123,30 @@
                     @endif
                 </div>
 
-                @foreach($content->target_platforms as $p)
+                @foreach($content->target_platforms ?? [] as $p)
                 @php $variant = $content->getVariant($p); @endphp
                 <div x-show="activeTab === '{{ $p }}'" class="space-y-3">
                     @if($variant && $variant->custom_title)
                     <div>
                         <span class="text-[12px] font-medium text-[#52525B] block mb-1">Platform custom title</span>
                         <p class="font-semibold text-[15px] text-[#111114]">{{ $variant->custom_title }}</p>
+                    </div>
+                    @endif
+
+                    @if($variant && !empty($variant->platform_settings))
+                    <div class="p-3 rounded-[8px] bg-[#FAFAFA] border border-[#E4E4E7] space-y-1 text-[12px] text-[#52525B]">
+                        @if(!empty($variant->platform_settings['recipient']))
+                            <p><strong class="text-[#111114]">Recipient:</strong> {{ $variant->platform_settings['recipient'] }}</p>
+                        @endif
+                        @if(!empty($variant->platform_settings['cta_url']))
+                            <p><strong class="text-[#111114]">Link / CTA URL:</strong> {{ $variant->platform_settings['cta_url'] }}</p>
+                        @endif
+                        @if(!empty($variant->platform_settings['link_attachment']))
+                            <p><strong class="text-[#111114]">Link Attachment:</strong> {{ $variant->platform_settings['link_attachment'] }}</p>
+                        @endif
+                        @if(!empty($variant->platform_settings['privacy']))
+                            <p><strong class="text-[#111114]">Visibility:</strong> {{ ucfirst($variant->platform_settings['privacy']) }}</p>
+                        @endif
                     </div>
                     @endif
 

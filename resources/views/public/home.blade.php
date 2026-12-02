@@ -66,8 +66,8 @@
     } else {
         $highlightSlides = $portfolioProjects->map(fn ($p) => [
             'quote' => $p->summary,
-            'author' => $p->author->name ?? $companyName,
-            'role' => $p->author->role_title ?: ($p->discipline . ' Lead'),
+            'author' => $p->author?->name ?? $companyName,
+            'role' => $p->author?->role_title ?: ($p->discipline . ' Lead'),
             'context' => ($p->client_name ?: $companyName) . ($p->metrics_highlight ? ' — ' . $p->metrics_highlight : ''),
         ])->values()->all();
     }
@@ -277,9 +277,9 @@
                         default => ['aspect-[4/5]', 'lg:mt-8'],
                     };
                     $svcImage = filled($service['image_url'] ?? '')
-                        ? $service['image_url']
+                        ? \App\Services\SiteContentManager::normalizeLocalMediaUrl($service['image_url'])
                         : ($serviceFallbacks[$loop->index % 3] ?? $heroStill);
-                    $svcLink = filled($service['link_url'] ?? '') ? $service['link_url'] : '/work';
+                    $svcLink = \App\Services\SiteContentManager::sanitizeSafeUrl($service['link_url'] ?? '/work') ?? '/work';
                 @endphp
                 <div class="lg:col-span-4 {{ $svcOffset }} space-y-5 group" data-reveal="up" data-stagger="{{ $loop->index % 3 }}">
                     <a href="{{ $svcLink }}" class="block overflow-hidden {{ $svcAspect }} bg-[#151515]">
@@ -603,9 +603,12 @@
                             {{ $site['site_studio_body'] }}
                         </p>
                     @endif
-                    @if(filled($site['site_studio_cta_label'] ?? '') && filled($site['site_studio_cta_url'] ?? ''))
+                    @php
+                        $studioCtaSafeUrl = \App\Services\SiteContentManager::sanitizeSafeUrl($site['site_studio_cta_url'] ?? '');
+                    @endphp
+                    @if(filled($site['site_studio_cta_label'] ?? '') && filled($studioCtaSafeUrl))
                         <div class="pt-1">
-                            <a href="{{ $site['site_studio_cta_url'] }}"
+                            <a href="{{ $studioCtaSafeUrl }}"
                                class="inline-flex items-center gap-2 px-5 min-h-[42px] bg-pub-on-bg hover:opacity-90 text-pub-bg text-[13px] font-semibold uppercase tracking-wide transition-[opacity,transform] link-arrow-shift">
                                 <span>{{ $site['site_studio_cta_label'] }}</span>
                                 <i data-lucide="arrow-up-right" class="w-4 h-4"></i>

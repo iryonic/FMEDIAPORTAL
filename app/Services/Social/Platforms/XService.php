@@ -7,6 +7,7 @@ use App\Models\PublishingJob;
 use App\Models\SocialAccount;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class XService extends BasePlatformService
 {
@@ -34,29 +35,37 @@ class XService extends BasePlatformService
             'offline.access',
         ]);
 
+        $verifier = Str::random(64);
+        session()->put('oauth_pkce_verifier_twitter', $verifier);
+        $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+
         return 'https://twitter.com/i/oauth2/authorize?' . http_build_query([
             'response_type' => 'code',
             'client_id' => $creds['client_id'],
             'redirect_uri' => $this->getRedirectUri(),
             'scope' => $scopes,
             'state' => $state,
-            'code_challenge' => 'challenge',
-            'code_challenge_method' => 'plain',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
         ]);
     }
 
     public function handleOAuthCallback(string $code): array
     {
         $creds = $this->getCredentials();
+        $codeVerifier = session()->pull('oauth_pkce_verifier_twitter');
+        if (!$codeVerifier) {
+            throw new \RuntimeException('Missing PKCE verifier for X OAuth session.');
+        }
 
-        $response = Http::asForm()
+        $response = $this->httpClient()->asForm()
             ->withBasicAuth($creds['client_id'], $creds['client_secret'])
             ->post('https://api.twitter.com/2/oauth2/token', [
                 'code' => $code,
                 'grant_type' => 'authorization_code',
                 'client_id' => $creds['client_id'],
                 'redirect_uri' => $this->getRedirectUri(),
-                'code_verifier' => 'challenge',
+                'code_verifier' => $codeVerifier,
             ]);
 
         if ($response->failed()) {
@@ -95,23 +104,28 @@ class XService extends BasePlatformService
     public function refreshToken(SocialAccount $account): bool
     {
         $creds = $this->getCredentials();
-        if (!$this->isConfigured() || !$account->refresh_token) {
+        $refreshToken = $account->decrypted_refresh_token;
+        if (!$this->isConfigured() || !$refreshToken) {
             return false;
         }
 
-        $res = Http::asForm()
+        $res = $this->httpClient()->asForm()
             ->withBasicAuth($creds['client_id'], $creds['client_secret'])
             ->post('https://api.twitter.com/2/oauth2/token', [
-                'refresh_token' => $account->decrypted_token,
+                'refresh_token' => $refreshToken,
                 'grant_type' => 'refresh_token',
                 'client_id' => $creds['client_id'],
             ]);
 
-        if ($res->successful()) {
+        if ($res->successful() && !empty($res->json()['access_token'])) {
             $data = $res->json();
             $account->setAccessTokenEncrypted($data['access_token']);
+            if (!empty($data['refresh_token'])) {
+                $account->setRefreshTokenEncrypted($data['refresh_token']);
+            }
             $account->token_expires_at = now()->addSeconds($data['expires_in'] ?? 7200);
             $account->connection_status = 'connected';
+            $account->error_message = null;
             $account->save();
             return true;
         }
@@ -149,11 +163,16 @@ class XService extends BasePlatformService
         }
 
         $text = trim($content->getEffectiveCaption('twitter') . "\n\n" . $content->getEffectiveHashtags('twitter'));
+        $variant = $content->getVariant('twitter');
+        $vSettings = is_array($variant?->platform_settings) ? $variant->platform_settings : [];
 
         try {
             $payload = ['text' => $text];
+            if (in_array($vSettings['reply_settings'] ?? '', ['following', 'mentionedUsers'], true)) {
+                $payload['reply_settings'] = $vSettings['reply_settings'];
+            }
 
-            $res = Http::withToken($token)
+            $res = $this->httpClient()->withToken($token)
                 ->post('https://api.twitter.com/2/tweets', $payload);
 
             if ($res->failed()) {
@@ -163,8 +182,11 @@ class XService extends BasePlatformService
                 ];
             }
 
-            $tweetId = $res->json()['data']['id'];
-            $cleanUser = ltrim($account->account_username, '@');
+            $tweetId = $res->json()['data']['id'] ?? null;
+            if (!$tweetId) {
+                return ['success' => false, 'error' => 'X API did not return a published Tweet ID.'];
+            }
+            $cleanUser = ltrim((string) ($account->account_username ?? ''), '@') ?: 'i';
             return [
                 'success' => true,
                 'external_id' => $tweetId,

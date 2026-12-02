@@ -194,8 +194,25 @@
                            class="w-4 h-4 rounded-[4px] border-[#D4D4D8] accent-[#111114] shadow-xs cursor-pointer">
                 </label>
 
+                @php
+                    $previewPayload = [
+                        'id' => $asset->id,
+                        'original_name' => $asset->original_name,
+                        'url' => $asset->url,
+                        'thumbnail_url' => $asset->thumbnail_url,
+                        'has_thumbnail_image' => (bool) $asset->has_thumbnail_image,
+                        'is_video' => (bool) $asset->is_video,
+                        'is_reel' => (bool) $asset->is_reel,
+                        'aspect_label' => $asset->aspect_label,
+                        'formatted_size' => $asset->formatted_size,
+                        'mime_type' => $asset->mime_type,
+                        'alt_text' => $asset->alt_text,
+                        'tags' => $asset->tags ?? [],
+                        'folder_id' => $asset->folder_id,
+                    ];
+                @endphp
                 <button type="button"
-                        @click="openPreview({{ json_encode($asset) }})"
+                        @click="openPreview({{ json_encode($previewPayload) }})"
                         class="aspect-square bg-[#111114]/5 relative overflow-hidden flex items-center justify-center w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD426]"
                         aria-label="Preview {{ $asset->original_name }}">
                     @if($asset->has_thumbnail_image)

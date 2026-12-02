@@ -83,7 +83,10 @@ class BlogPost extends Model
 
     public function scopePublished(Builder $query): Builder
     {
-        return $query->where('status', 'published');
+        return $query->where('status', 'published')
+            ->where(function (Builder $q) {
+                $q->whereNull('published_at')->orWhere('published_at', '<=', now());
+            });
     }
 
     public function author(): BelongsTo
@@ -147,7 +150,7 @@ class BlogPost extends Model
             return collect();
         }
 
-        $keyed = MediaAsset::whereIn('id', $ids->all())->get()->keyBy('id');
+        $keyed = MediaAsset::whereNull('purged_at')->whereIn('id', $ids->all())->get()->keyBy('id');
 
         return $ids->map(fn ($id) => $keyed->get($id))->filter()->values();
     }
@@ -175,28 +178,23 @@ class BlogPost extends Model
         }
 
         $headings = [];
-        foreach (['h2', 'h3'] as $tagName) {
-            foreach ($doc->getElementsByTagName($tagName) as $node) {
+        $xpath = new \DOMXPath($doc);
+        $nodes = $xpath->query('.//h2 | .//h3', $root);
+        if ($nodes) {
+            foreach ($nodes as $node) {
                 $text = trim($node->textContent);
                 $id = trim((string) $node->getAttribute('id'));
                 if ($text !== '' && $id !== '') {
                     $headings[] = [
                         'id' => $id,
                         'text' => $text,
-                        'level' => $tagName === 'h2' ? 2 : 3,
-                        'pos' => $node->getLineNo(),
+                        'level' => strtolower($node->nodeName) === 'h2' ? 2 : 3,
                     ];
                 }
             }
         }
 
-        usort($headings, fn ($a, $b) => $a['pos'] <=> $b['pos']);
-
-        return array_map(fn ($item) => [
-            'id' => $item['id'],
-            'text' => $item['text'],
-            'level' => $item['level'],
-        ], $headings);
+        return $headings;
     }
 
     public static function sanitizeRichBody(?string $raw): string
@@ -232,13 +230,13 @@ class BlogPost extends Model
             return '';
         }
 
-        $blockedTags = ['script', 'style', 'iframe', 'object', 'embed', 'applet', 'form', 'input', 'button', 'textarea', 'select', 'svg', 'link', 'meta', 'base'];
+        $blockedTags = ['script', 'style', 'iframe', 'object', 'embed', 'applet', 'form', 'input', 'button', 'textarea', 'select', 'svg', 'math', 'link', 'meta', 'base', 'template'];
         $allowedTags = ['p', 'br', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u', 's', 'blockquote', 'ul', 'ol', 'li', 'a', 'figure', 'figcaption', 'img', 'video', 'hr', 'code', 'pre', 'div', 'span'];
-        $allowedAttrs = ['href', 'target', 'rel', 'src', 'alt', 'title', 'class', 'id', 'controls', 'playsinline', 'muted', 'loop', 'poster'];
+        $allowedAttrs = ['href', 'target', 'rel', 'src', 'alt', 'title', 'class', 'controls', 'playsinline', 'muted', 'loop', 'poster'];
         $headingIndex = 1;
         $usedIds = [];
 
-        $sanitizeNode = function (DOMNode $node) use (&$sanitizeNode, $doc, $blockedTags, $allowedTags, $allowedAttrs, &$headingIndex, &$usedIds): void {
+        $sanitizeNode = function (DOMNode $node) use (&$sanitizeNode, $root, $blockedTags, $allowedTags, $allowedAttrs, &$headingIndex, &$usedIds): void {
             if ($node->nodeType === XML_COMMENT_NODE) {
                 $node->parentNode?->removeChild($node);
                 return;
@@ -250,7 +248,7 @@ class BlogPost extends Model
 
             $tag = strtolower($node->tagName);
 
-            if ($node->getAttribute('id') !== 'fm-root') {
+            if ($node !== $root) {
                 if (in_array($tag, $blockedTags, true)) {
                     $node->parentNode?->removeChild($node);
                     return;
@@ -274,19 +272,34 @@ class BlogPost extends Model
                         continue;
                     }
 
+                    if ($name === 'class') {
+                        $cleanClass = preg_replace('/[^a-zA-Z0-9 _-]/', '', trim($attr->nodeValue)) ?? '';
+                        if ($cleanClass === '') {
+                            $attrsToRemove[] = $attr->nodeName;
+                        } else {
+                            $node->setAttribute('class', $cleanClass);
+                        }
+                        continue;
+                    }
+
                     if (in_array($name, ['href', 'src', 'poster'], true)) {
                         $val = trim($attr->nodeValue);
                         $lowerVal = preg_replace('/[\x00-\x20\s]+/', '', strtolower($val)) ?? '';
-                        $isSafeUrl = $val !== '' && (
-                            str_starts_with($val, '/') ||
-                            str_starts_with($val, '#') ||
-                            preg_match('~^https?://~i', $lowerVal) ||
-                            ($name === 'href' && str_starts_with($lowerVal, 'mailto:'))
-                        );
-                        if (!$isSafeUrl || str_contains($lowerVal, 'javascript:') || str_contains($lowerVal, 'vbscript:')) {
+                        $isSafeRelative = preg_match('~^/(?!/)~', $val) === 1 || str_starts_with($val, '#');
+                        $isSafeHttp = preg_match('~^https?://~i', $lowerVal) === 1;
+                        $isSafeMail = $name === 'href' && str_starts_with($lowerVal, 'mailto:');
+
+                        $isSafeUrl = $val !== ''
+                            && ($isSafeRelative || $isSafeHttp || $isSafeMail)
+                            && !str_contains($lowerVal, 'javascript:')
+                            && !str_contains($lowerVal, 'vbscript:')
+                            && !str_contains($lowerVal, 'data:');
+
+                        $normalized = $isSafeUrl ? SiteContentManager::normalizeLocalMediaUrl($val) : null;
+                        if (!$normalized) {
                             $attrsToRemove[] = $attr->nodeName;
                         } else {
-                            $node->setAttribute($attr->nodeName, (string) SiteContentManager::normalizeLocalMediaUrl($val));
+                            $node->setAttribute($attr->nodeName, $normalized);
                         }
                     }
                 }

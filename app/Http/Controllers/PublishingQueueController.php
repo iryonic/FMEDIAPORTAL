@@ -21,15 +21,21 @@ class PublishingQueueController extends Controller
 
     public function index(Request $request): View
     {
+        $user = auth()->user();
         $query = PublishingJob::with(['content.author', 'content.media', 'socialAccount'])
+            ->whereHas('content')
             ->whereIn('status', ['queued', 'processing', 'scheduled'])
             ->orderBy('scheduled_at');
 
-        if ($platform = $request->input('platform')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+            $query->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
+        }
+
+        if ($platform = $request->string('platform')->trim()->value()) {
             $query->where('platform_slug', $platform);
         }
 
-        if ($status = $request->input('status')) {
+        if ($status = $request->string('status')->trim()->value()) {
             $query->where('status', $status);
         }
 
@@ -41,11 +47,17 @@ class PublishingQueueController extends Controller
 
     public function published(Request $request): View
     {
+        $user = auth()->user();
         $query = PublishingJob::with(['content.author', 'content.media', 'socialAccount', 'metrics'])
+            ->whereHas('content')
             ->where('status', 'published')
             ->latest('published_at');
 
-        if ($platform = $request->input('platform')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+            $query->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
+        }
+
+        if ($platform = $request->string('platform')->trim()->value()) {
             $query->where('platform_slug', $platform);
         }
 
@@ -56,11 +68,15 @@ class PublishingQueueController extends Controller
 
     public function failed(Request $request): View
     {
+        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
+            abort(403, 'Failed publishing diagnostics are restricted to administrators.');
+        }
+
         $query = PublishingJob::with(['content.author', 'content.media', 'socialAccount'])
             ->where('status', 'failed')
             ->latest('updated_at');
 
-        if ($platform = $request->input('platform')) {
+        if ($platform = $request->string('platform')->trim()->value()) {
             $query->where('platform_slug', $platform);
         }
 
@@ -71,38 +87,42 @@ class PublishingQueueController extends Controller
 
     public function retry(PublishingJob $job): RedirectResponse
     {
-        if (auth()->user()->hasRole('Creator')) {
+        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Creators are not authorized to retry publishing jobs.');
         }
 
         $result = $this->publishingManager->retryJob($job);
 
-        ActivityLog::create([
-            'user_id' => auth()->id(),
-            'event' => 'publishing_job_retried',
-            'description' => "Retried publishing job #{$job->id} for {$job->platform_slug}.",
-            'subject_type' => PublishingJob::class,
-            'subject_id' => $job->id,
-        ]);
+        if ($result['success']) {
+            ActivityLog::create([
+                'user_id' => auth()->id(),
+                'event' => 'publishing_job_retried',
+                'description' => "Retried publishing job #{$job->id} for {$job->platform_slug}.",
+                'subject_type' => PublishingJob::class,
+                'subject_id' => $job->id,
+            ]);
+        }
 
-        return back()->with('success', $result['message']);
+        return back()->with($result['success'] ? 'success' : 'error', $result['message']);
     }
 
     public function cancel(PublishingJob $job): RedirectResponse
     {
-        if (auth()->user()->hasRole('Creator')) {
+        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Creators are not authorized to cancel publishing jobs.');
         }
 
         $result = $this->publishingManager->cancelJob($job);
 
-        ActivityLog::create([
-            'user_id' => auth()->id(),
-            'event' => 'publishing_job_cancelled',
-            'description' => "Cancelled publishing job #{$job->id} for {$job->platform_slug}.",
-            'subject_type' => PublishingJob::class,
-            'subject_id' => $job->id,
-        ]);
+        if ($result['success']) {
+            ActivityLog::create([
+                'user_id' => auth()->id(),
+                'event' => 'publishing_job_cancelled',
+                'description' => "Cancelled publishing job #{$job->id} for {$job->platform_slug}.",
+                'subject_type' => PublishingJob::class,
+                'subject_id' => $job->id,
+            ]);
+        }
 
         return back()->with($result['success'] ? 'success' : 'error', $result['message']);
     }

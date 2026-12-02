@@ -99,13 +99,13 @@
                             </td>
                             <td class="py-3.5 px-4 whitespace-nowrap">
                                 <div class="flex items-center gap-2">
-                                    <img src="{{ $post->author->avatar_url }}" alt="" class="w-6 h-6 rounded-full object-cover">
-                                    <span class="font-medium text-[#111114]">{{ $post->author->name }}</span>
+                                    <img src="{{ $post->author?->avatar_url }}" alt="" class="w-6 h-6 rounded-full object-cover">
+                                    <span class="font-medium text-[#111114]">{{ $post->author?->name ?? 'Former Staff' }}</span>
                                 </div>
                             </td>
                             <td class="py-3.5 px-4">
                                 <div class="flex items-center gap-1 flex-wrap">
-                                    @foreach($post->target_platforms as $p)
+                                    @foreach($post->target_platforms ?? [] as $p)
                                         <x-ui.platform-badge :platform="$p" />
                                     @endforeach
                                 </div>
@@ -184,14 +184,14 @@
 
                 <div class="flex flex-wrap items-center gap-1.5">
                     <x-ui.status-badge :status="$post->status" />
-                    @foreach($post->target_platforms as $p)
+                    @foreach($post->target_platforms ?? [] as $p)
                         <x-ui.platform-badge :platform="$p" />
                     @endforeach
                 </div>
 
                 <div class="pt-3 border-t border-[#E4E4E7] flex items-center justify-between gap-2 text-[12px] text-[#52525B]">
                     <div class="min-w-0">
-                        <span class="block truncate font-medium text-[#111114]">{{ $post->author->name }}</span>
+                        <span class="block truncate font-medium text-[#111114]">{{ $post->author?->name ?? 'Former Staff' }}</span>
                         <span class="tabular-nums">
                             @if($post->published_at)
                                 {{ $post->published_at->format('M d, h:i A') }}

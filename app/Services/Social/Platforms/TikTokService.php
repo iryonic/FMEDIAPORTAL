@@ -42,7 +42,7 @@ class TikTokService extends BasePlatformService
     {
         $creds = $this->getCredentials();
 
-        $response = Http::asForm()->post('https://open.tiktokapis.com/v2/oauth/token/', [
+        $response = $this->httpClient()->asForm()->post('https://open.tiktokapis.com/v2/oauth/token/', [
             'client_key' => $creds['client_id'],
             'client_secret' => $creds['client_secret'],
             'code' => $code,
@@ -54,20 +54,25 @@ class TikTokService extends BasePlatformService
             throw new \RuntimeException('TikTok OAuth Token Exchange Failed: ' . $response->body());
         }
 
-        $data = $response->json()['data'] ?? [];
-        $token = $data['access_token'];
-        $openId = $data['open_id'];
+        $rawJson = $response->json() ?? [];
+        $data = isset($rawJson['data']['access_token']) ? $rawJson['data'] : $rawJson;
+        $token = $data['access_token'] ?? null;
+        $openId = $data['open_id'] ?? null;
+        if (!$token || !$openId) {
+            throw new \RuntimeException('TikTok OAuth response missing access token or open_id.');
+        }
 
         // Get user info
-        $userRes = Http::withToken($token)->get('https://open.tiktokapis.com/v2/user/info/', [
+        $userRes = $this->httpClient()->withToken($token)->get('https://open.tiktokapis.com/v2/user/info/', [
             'fields' => 'open_id,union_id,avatar_url,display_name',
         ]);
         $userData = $userRes->json()['data']['user'] ?? [];
+        $displayHandle = ltrim((string) ($userData['display_name'] ?? 'tiktok_creator'), '@');
 
         return [
             'account_id' => $openId,
             'account_name' => $userData['display_name'] ?? 'TikTok Account',
-            'account_username' => '@' . ($userData['display_name'] ?? 'tiktok_creator'),
+            'account_username' => '@' . $displayHandle,
             'account_avatar' => $userData['avatar_url'] ?? null,
             'access_token' => $token,
             'refresh_token' => $data['refresh_token'] ?? null,
@@ -79,24 +84,32 @@ class TikTokService extends BasePlatformService
     public function refreshToken(SocialAccount $account): bool
     {
         $creds = $this->getCredentials();
-        if (!$this->isConfigured() || !$account->refresh_token) {
+        $refreshToken = $account->decrypted_refresh_token;
+        if (!$this->isConfigured() || !$refreshToken) {
             return false;
         }
 
-        $res = Http::asForm()->post('https://open.tiktokapis.com/v2/oauth/token/', [
+        $res = $this->httpClient()->asForm()->post('https://open.tiktokapis.com/v2/oauth/token/', [
             'client_key' => $creds['client_id'],
             'client_secret' => $creds['client_secret'],
             'grant_type' => 'refresh_token',
-            'refresh_token' => $account->decrypted_token,
+            'refresh_token' => $refreshToken,
         ]);
 
         if ($res->successful()) {
-            $data = $res->json()['data'] ?? [];
-            $account->setAccessTokenEncrypted($data['access_token']);
-            $account->token_expires_at = now()->addSeconds($data['expires_in'] ?? 86400);
-            $account->connection_status = 'connected';
-            $account->save();
-            return true;
+            $rawJson = $res->json() ?? [];
+            $data = isset($rawJson['data']['access_token']) ? $rawJson['data'] : $rawJson;
+            if (!empty($data['access_token'])) {
+                $account->setAccessTokenEncrypted($data['access_token']);
+                if (!empty($data['refresh_token'])) {
+                    $account->setRefreshTokenEncrypted($data['refresh_token']);
+                }
+                $account->token_expires_at = now()->addSeconds($data['expires_in'] ?? 86400);
+                $account->connection_status = 'connected';
+                $account->error_message = null;
+                $account->save();
+                return true;
+            }
         }
 
         $account->connection_status = 'reauth_required';
@@ -138,15 +151,21 @@ class TikTokService extends BasePlatformService
         }
 
         $caption = trim($content->getEffectiveCaption('tiktok') . "\n\n" . $content->getEffectiveHashtags('tiktok'));
+        $variant = $content->getVariant('tiktok');
+        $vSettings = is_array($variant?->platform_settings) ? $variant->platform_settings : [];
+        $allowedPrivacy = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
+        $privacy = in_array($vSettings['privacy_level'] ?? '', $allowedPrivacy, true)
+            ? $vSettings['privacy_level']
+            : 'PUBLIC_TO_EVERYONE';
 
         try {
-            $initRes = Http::withToken($token)->post('https://open.tiktokapis.com/v2/post/publish/video/init/', [
+            $initRes = $this->httpClient(30)->withToken($token)->post('https://open.tiktokapis.com/v2/post/publish/video/init/', [
                 'post_info' => [
                     'title' => mb_substr($caption, 0, 150),
-                    'privacy_level' => 'PUBLIC_TO_EVERYONE',
-                    'disable_duet' => false,
-                    'disable_stitch' => false,
-                    'disable_comment' => false,
+                    'privacy_level' => $privacy,
+                    'disable_duet' => filter_var($vSettings['disable_duet'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                    'disable_stitch' => filter_var($vSettings['disable_stitch'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                    'disable_comment' => filter_var($vSettings['disable_comment'] ?? false, FILTER_VALIDATE_BOOLEAN),
                 ],
                 'source_info' => [
                     'source' => 'PULL_FROM_URL',
@@ -161,11 +180,16 @@ class TikTokService extends BasePlatformService
                 ];
             }
 
-            $publishId = $initRes->json()['data']['publish_id'] ?? ('tt_pub_' . uniqid());
+            $publishId = $initRes->json()['data']['publish_id'] ?? null;
+            if (!$publishId) {
+                return ['success' => false, 'error' => 'TikTok API did not return a publish_id.'];
+            }
+            $handle = ltrim((string) ($account->account_username ?? ''), '@');
+
             return [
                 'success' => true,
                 'external_id' => $publishId,
-                'url' => "https://www.tiktok.com/@{$account->account_username}",
+                'url' => $handle !== '' ? "https://www.tiktok.com/@{$handle}" : null,
                 'response' => $initRes->json(),
             ];
         } catch (\Throwable $e) {

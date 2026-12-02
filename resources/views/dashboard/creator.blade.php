@@ -116,7 +116,7 @@
                             <span class="text-[12px] text-[#52525B] block truncate mt-0.5">{{ $post->default_caption }}</span>
                             <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
                                 <span class="text-[11px] text-[#71717A] tabular-nums mr-1">{{ $post->updated_at->diffForHumans() }}</span>
-                                @foreach($post->target_platforms as $p)
+                                @foreach($post->target_platforms ?? [] as $p)
                                     <x-ui.platform-badge :platform="$p" />
                                 @endforeach
                             </div>

@@ -248,7 +248,7 @@
                                 <span>{{ $event->author->name ?? 'Staff' }}</span>
                             </div>
                             <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
-                                @foreach($event->target_platforms as $p)
+                                @foreach($event->target_platforms ?? [] as $p)
                                     <x-ui.platform-badge :platform="$p" />
                                 @endforeach
                             </div>

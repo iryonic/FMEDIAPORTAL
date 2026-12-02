@@ -2,7 +2,7 @@
 
 @php
     $isEdit = $blog !== null;
-    $initialBody = old('body', $blog ? $blog->rendered_body : '');
+    $initialBody = \App\Models\BlogPost::sanitizeRichBody((string) old('body', $blog ? $blog->rendered_body : ''));
     $initialGalleryIds = collect(old('gallery_media_ids', $blog?->gallery_media_ids ?? []))
         ->map(fn ($id) => (string) $id)
         ->values()

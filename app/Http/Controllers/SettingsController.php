@@ -383,21 +383,39 @@ class SettingsController extends Controller
 
         $validated = $request->validate([
             'enabled' => ['nullable', 'boolean'],
-            'account_id' => ['nullable', 'string', 'max:120'],
+            'account_id' => ['nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_-]{4,120}\z/'],
             'access_key_id' => ['nullable', 'string', 'max:255'],
             'secret_access_key' => ['nullable', 'string', 'max:500'],
             'clear_secret_access_key' => ['nullable', 'boolean'],
             'bucket' => ['nullable', 'string', 'max:120'],
-            'endpoint' => ['nullable', 'url', 'max:500'],
-            'public_url' => ['nullable', 'url', 'max:500'],
-            'path_prefix' => ['nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9\/_-]*$/'],
+            'endpoint' => ['nullable', 'url:https', 'max:500'],
+            'public_url' => ['nullable', 'url:https', 'max:500'],
+            'path_prefix' => ['nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9\/_-]*\z/'],
             'quota_gb' => ['nullable', 'numeric', 'min:0.1', 'max:5000'],
             'block_on_quota_exceeded' => ['nullable', 'boolean'],
             'auto_purge_published_media' => ['nullable', 'boolean'],
             'auto_purge_delay_hours' => ['nullable', 'integer', 'min:0', 'max:720'],
         ], [
+            'account_id.regex' => 'Account ID must contain only letters, numbers, dashes, or underscores.',
+            'endpoint.url' => 'S3 Endpoint URL must use HTTPS.',
+            'public_url.url' => 'Public Bucket / CDN Base URL must use HTTPS.',
             'path_prefix.regex' => 'Path prefix may only contain letters, numbers, dashes, underscores, and slashes.',
         ]);
+
+        try {
+            $derivedEndpoint = trim((string) ($validated['endpoint'] ?? ''));
+            if ($derivedEndpoint === '' && !empty($validated['account_id'])) {
+                $derivedEndpoint = 'https://' . trim((string) $validated['account_id']) . '.r2.cloudflarestorage.com';
+            }
+            if ($derivedEndpoint !== '') {
+                $r2->assertSafeRemoteEndpoint($derivedEndpoint);
+            }
+            if (!empty($validated['public_url'])) {
+                $r2->assertSafeRemoteEndpoint($validated['public_url']);
+            }
+        } catch (\InvalidArgumentException $e) {
+            return back()->withErrors(['endpoint' => $e->getMessage()])->withInput();
+        }
 
         $enableR2 = $request->boolean('enabled');
         $clearSecret = $request->boolean('clear_secret_access_key');
@@ -509,14 +527,24 @@ class SettingsController extends Controller
             abort(403, 'Unauthorized.');
         }
 
+        $validated = $request->validate([
+            'account_id' => ['nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_-]{4,120}\z/'],
+            'access_key_id' => ['nullable', 'string', 'max:255'],
+            'secret_access_key' => ['nullable', 'string', 'max:500'],
+            'bucket' => ['nullable', 'string', 'max:120'],
+            'endpoint' => ['nullable', 'url:https', 'max:500'],
+            'public_url' => ['nullable', 'url:https', 'max:500'],
+            'path_prefix' => ['nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9\/_-]*\z/'],
+        ]);
+
         $overrides = array_filter([
-            'account_id' => $request->input('account_id'),
-            'access_key_id' => $request->input('access_key_id'),
-            'secret_access_key' => $request->input('secret_access_key'),
-            'bucket' => $request->input('bucket'),
-            'endpoint' => $request->input('endpoint'),
-            'public_url' => $request->input('public_url'),
-            'path_prefix' => $request->input('path_prefix'),
+            'account_id' => $validated['account_id'] ?? null,
+            'access_key_id' => $validated['access_key_id'] ?? null,
+            'secret_access_key' => $validated['secret_access_key'] ?? null,
+            'bucket' => $validated['bucket'] ?? null,
+            'endpoint' => $validated['endpoint'] ?? null,
+            'public_url' => $validated['public_url'] ?? null,
+            'path_prefix' => $validated['path_prefix'] ?? null,
         ], fn ($v) => $v !== null && $v !== '');
 
         $result = $r2->testConnection($overrides);
@@ -800,11 +828,35 @@ class SettingsController extends Controller
             abort(403, 'Unauthorized.');
         }
 
-        $count = PublishingJob::where('status', 'failed')->count();
-        PublishingJob::where('status', 'failed')->update([
-            'status' => 'queued',
-            'error_message' => null,
-        ]);
+        $failedJobs = PublishingJob::with('content')
+            ->where('status', 'failed')
+            ->get();
+
+        $count = 0;
+        foreach ($failedJobs as $job) {
+            if (!$job->content || !$job->socialAccount) {
+                $job->update([
+                    'status' => 'cancelled',
+                    'locked_at' => null,
+                    'error_message' => 'Parent content or social account no longer exists.',
+                ]);
+                continue;
+            }
+
+            $job->update([
+                'status' => 'queued',
+                'attempts' => 0,
+                'locked_at' => null,
+                'error_message' => null,
+            ]);
+
+            if ($job->content->status === 'failed') {
+                $job->content->update(['status' => 'publishing']);
+            }
+
+            \App\Jobs\PublishContentToSocialJob::dispatch($job->id);
+            $count++;
+        }
 
         ActivityLog::create([
             'user_id' => auth()->id(),

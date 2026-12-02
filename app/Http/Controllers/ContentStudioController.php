@@ -22,10 +22,12 @@ use App\Services\Social\MediaManager;
 use App\Services\Social\PublishingManager;
 use App\Services\Social\R2StorageManager;
 use App\Services\Social\SocialAccountManager;
+use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class ContentStudioController extends Controller
@@ -46,13 +48,14 @@ class ContentStudioController extends Controller
 
     public function index(Request $request): View
     {
+        Gate::authorize('viewAny', Content::class);
+
         $user = auth()->user();
-        $query = Content::with(['author', 'media', 'campaign', 'category', 'publishingJobs.socialAccount'])
+        $query = Content::with(['author', 'media', 'campaign', 'category'])
             ->latest();
 
-        // RBAC filtering
-        if ($user->hasRole('Creator')) {
-            // Creators see their own content or approved/published company content
+        // RBAC filtering (non-Admin roles only see own content or approved/scheduled/published)
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->where(function ($q) use ($user) {
                 $q->where('user_id', $user->id)
                   ->orWhereIn('status', ['published', 'approved', 'scheduled']);
@@ -60,7 +63,7 @@ class ContentStudioController extends Controller
         }
 
         // Status filter
-        if ($status = $request->input('status')) {
+        if ($status = $request->string('status')->trim()->value()) {
             if ($status === 'pending') {
                 $query->whereIn('status', ['submitted', 'under_review']);
             } else {
@@ -69,16 +72,17 @@ class ContentStudioController extends Controller
         }
 
         // Platform filter
-        if ($platform = $request->input('platform')) {
+        if ($platform = $request->string('platform')->trim()->value()) {
             $query->whereJsonContains('target_platforms', $platform);
         }
 
         // Search query
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('default_caption', 'like', "%{$search}%")
-                  ->orWhere('default_hashtags', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('default_caption', 'like', "%{$escaped}%")
+                  ->orWhere('default_hashtags', 'like', "%{$escaped}%");
             });
         }
 
@@ -94,7 +98,10 @@ class ContentStudioController extends Controller
         $categories = ContentCategory::all();
         $campaigns = Campaign::where('status', 'active')->get();
         $connectedAccounts = SocialAccount::where('connection_status', 'connected')->get();
-        $accountsByPlatform = SocialAccount::orderBy('id')->get()->keyBy('platform_slug');
+        $accountsByPlatform = SocialAccount::whereIn('connection_status', ['connected', 'expiring'])
+            ->orderBy('id')
+            ->get()
+            ->keyBy('platform_slug');
         $mediaAssets = MediaAsset::whereNull('purged_at')->latest()->take(60)->get();
         $captionTemplates = CaptionTemplate::latest()->get();
         $hashtagTemplates = HashtagTemplate::latest()->get();
@@ -122,7 +129,11 @@ class ContentStudioController extends Controller
 
         $duplicateSource = null;
         if (!$content && $dupId = (int) $request->input('duplicate_from', 0)) {
-            $duplicateSource = Content::with(['media', 'platformVariants'])->find($dupId);
+            $candidate = Content::with(['media', 'platformVariants'])->find($dupId);
+            if ($candidate) {
+                Gate::authorize('view', $candidate);
+                $duplicateSource = $candidate;
+            }
         }
 
         $rawPreselect = $request->input('media_ids', $request->input('media_id'));
@@ -173,13 +184,9 @@ class ContentStudioController extends Controller
         return view('content.composer', $this->composerDependencies($request));
     }
 
-    public function store(Request $request): RedirectResponse
+    private function contentValidationRules(int $maxKb): array
     {
-        Gate::authorize('create', Content::class);
-
-        $maxKb = max(5, (int) SystemSetting::get('max_upload_size_mb', 100)) * 1024;
-
-        $validated = $request->validate([
+        return [
             'title' => ['required', 'string', 'max:255'],
             'campaign_id' => ['nullable', 'exists:campaigns,id'],
             'category_id' => ['nullable', 'exists:content_categories,id'],
@@ -187,15 +194,42 @@ class ContentStudioController extends Controller
             'default_hashtags' => ['nullable', 'string'],
             'internal_notes' => ['nullable', 'string'],
             'target_platforms' => ['required', 'array', 'min:1'],
-            'target_platforms.*' => ['string'],
+            'target_platforms.*' => ['string', 'in:instagram,facebook,linkedin,youtube,tiktok,twitter,threads,whatsapp'],
             'media_ids' => ['nullable', 'array'],
-            'media_ids.*' => ['exists:media_assets,id'],
-            'direct_files' => ['nullable', 'array'],
+            'media_ids.*' => [Rule::exists('media_assets', 'id')->whereNull('purged_at')],
+            'direct_files' => ['nullable', 'array', 'max:10'],
             'direct_files.*' => ['file', 'mimes:' . MediaLibraryController::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
-            'scheduled_at' => ['nullable', 'date'],
+            'scheduled_at' => ['nullable', 'required_if:action,schedule', 'date'],
             'action' => ['required', 'in:draft,submit,schedule,publish_now'],
             'variants' => ['nullable', 'array'],
-        ]);
+            'variants.*' => ['array'],
+            'variants.*.custom_title' => ['nullable', 'string', 'max:255'],
+            'variants.*.custom_caption' => ['nullable', 'string'],
+            'variants.*.custom_hashtags' => ['nullable', 'string'],
+            'variants.*.settings' => ['nullable', 'array'],
+            'variants.*.settings.*' => ['nullable'],
+            'variants.*.settings.cta_url' => ['nullable', 'url:http,https', 'max:500'],
+            'variants.*.settings.link_attachment' => ['nullable', 'url:http,https', 'max:500'],
+        ];
+    }
+
+    private function parseWorkspaceSchedule(?string $raw): ?Carbon
+    {
+        $raw = trim((string) $raw);
+        if ($raw === '') {
+            return null;
+        }
+        $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+
+        return Carbon::parse($raw, $workspaceTz)->setTimezone(config('app.timezone', 'UTC'));
+    }
+
+    public function store(Request $request): RedirectResponse
+    {
+        Gate::authorize('create', Content::class);
+
+        $maxKb = max(5, (int) SystemSetting::get('max_upload_size_mb', 100)) * 1024;
+        $validated = $request->validate($this->contentValidationRules($maxKb));
 
         $user = auth()->user();
         $action = $request->input('action');
@@ -206,33 +240,45 @@ class ContentStudioController extends Controller
         );
 
         $mediaIds = array_map('intval', $validated['media_ids'] ?? []);
-        if ($request->hasFile('direct_files')) {
-            foreach ($request->file('direct_files') as $uploaded) {
-                $asset = $this->mediaManager->storeAsset($uploaded, null, $user->id);
-                $mediaIds[] = $asset->id;
+        $newlyUploadedAssets = [];
+        try {
+            if ($request->hasFile('direct_files')) {
+                Gate::authorize('create', MediaAsset::class);
+                foreach ($request->file('direct_files') as $uploaded) {
+                    $asset = $this->mediaManager->storeAsset($uploaded, null, $user->id);
+                    $newlyUploadedAssets[] = $asset;
+                    $mediaIds[] = $asset->id;
+                }
             }
+        } catch (\RuntimeException $e) {
+            foreach ($newlyUploadedAssets as $cleanup) {
+                $this->mediaManager->deleteAsset($cleanup, force: true);
+            }
+            return back()->withInput()->withErrors(['direct_files' => $e->getMessage()]);
         }
         $mediaIds = array_values(array_unique($mediaIds));
+        $scheduledUtc = ($status === 'scheduled' && !empty($validated['scheduled_at']))
+            ? $this->parseWorkspaceSchedule($validated['scheduled_at'])
+            : null;
 
-        $content = DB::transaction(function () use ($validated, $user, $status, $effectiveAction, $autoApproved, $mediaIds) {
-            $isApprovedState = in_array($status, ['scheduled', 'publishing'], true);
+        try {
+            $content = DB::transaction(function () use ($validated, $user, $status, $effectiveAction, $autoApproved, $mediaIds, $scheduledUtc) {
+                $isApprovedState = in_array($status, ['scheduled', 'publishing'], true);
 
-            $content = Content::create([
-                'user_id' => $user->id,
-                'campaign_id' => $validated['campaign_id'] ?? null,
-                'category_id' => $validated['category_id'] ?? null,
-                'title' => $validated['title'],
-                'default_caption' => $validated['default_caption'] ?? '',
-                'default_hashtags' => $validated['default_hashtags'] ?? '',
-                'internal_notes' => $validated['internal_notes'] ?? null,
-                'target_platforms' => $validated['target_platforms'],
-                'status' => $status,
-                'scheduled_at' => ($status === 'scheduled' && !empty($validated['scheduled_at']))
-                    ? $validated['scheduled_at']
-                    : null,
-                'approved_by' => $isApprovedState ? $user->id : null,
-                'approved_at' => $isApprovedState ? now() : null,
-            ]);
+                $content = Content::create([
+                    'user_id' => $user->id,
+                    'campaign_id' => $validated['campaign_id'] ?? null,
+                    'category_id' => $validated['category_id'] ?? null,
+                    'title' => $validated['title'],
+                    'default_caption' => $validated['default_caption'] ?? '',
+                    'default_hashtags' => $validated['default_hashtags'] ?? '',
+                    'internal_notes' => $validated['internal_notes'] ?? null,
+                    'target_platforms' => $validated['target_platforms'],
+                    'status' => $status,
+                    'scheduled_at' => $scheduledUtc,
+                    'approved_by' => $isApprovedState ? $user->id : null,
+                    'approved_at' => $isApprovedState ? now() : null,
+                ]);
 
             // Attach Media
             foreach ($mediaIds as $idx => $mediaId) {
@@ -292,8 +338,14 @@ class ContentStudioController extends Controller
                 'properties' => ['action' => $effectiveAction, 'auto_approved' => $autoApproved, 'targets' => $content->target_platforms],
             ]);
 
-            return $content;
-        });
+                return $content;
+            });
+        } catch (\Throwable $e) {
+            foreach ($newlyUploadedAssets as $cleanup) {
+                $this->mediaManager->deleteAsset($cleanup, force: true);
+            }
+            throw $e;
+        }
 
         // Trigger publishing dispatch if action is publish_now or schedule (including auto-approved)
         if ($effectiveAction === 'publish_now') {
@@ -304,7 +356,8 @@ class ContentStudioController extends Controller
             return redirect()->route('publishing.queue')->with('success', $msg);
         } elseif ($effectiveAction === 'schedule') {
             $this->publishingManager->dispatchContent($content, immediate: false);
-            $formattedTime = $content->scheduled_at ? $content->scheduled_at->format('M d, Y h:i A') : 'scheduled time';
+            $tz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+            $formattedTime = $content->scheduled_at ? $content->scheduled_at->copy()->timezone($tz)->format('M d, Y h:i A') : 'scheduled time';
             $msg = $autoApproved
                 ? "Post '{$content->title}' auto-approved and scheduled for {$formattedTime}."
                 : "Post '{$content->title}' successfully scheduled for {$formattedTime}";
@@ -320,14 +373,14 @@ class ContentStudioController extends Controller
     {
         $autoApprove = SystemSetting::isAutoApproveEnabled();
 
-        if ($user->hasRole('Creator') && !$autoApprove && in_array($action, ['schedule', 'publish_now'], true)) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin']) && !$autoApprove && in_array($action, ['schedule', 'publish_now'], true)) {
             abort(403, 'Creators cannot publish or schedule posts directly. Content must be submitted for Admin approval.');
         }
 
         $autoApproved = false;
         $effectiveAction = $action;
 
-        if ($user->hasRole('Creator') && $autoApprove && in_array($action, ['submit', 'schedule', 'publish_now'], true)) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin']) && $autoApprove && in_array($action, ['submit', 'schedule', 'publish_now'], true)) {
             $autoApproved = true;
             if ($action === 'submit') {
                 $effectiveAction = !empty($scheduledAt) ? 'schedule' : 'publish_now';
@@ -358,27 +411,14 @@ class ContentStudioController extends Controller
         Gate::authorize('update', $content);
 
         $maxKb = max(5, (int) SystemSetting::get('max_upload_size_mb', 100)) * 1024;
-
-        $validated = $request->validate([
-            'title' => ['required', 'string', 'max:255'],
-            'campaign_id' => ['nullable', 'exists:campaigns,id'],
-            'category_id' => ['nullable', 'exists:content_categories,id'],
-            'default_caption' => ['nullable', 'string'],
-            'default_hashtags' => ['nullable', 'string'],
-            'internal_notes' => ['nullable', 'string'],
-            'target_platforms' => ['required', 'array', 'min:1'],
-            'target_platforms.*' => ['string'],
-            'media_ids' => ['nullable', 'array'],
-            'media_ids.*' => ['exists:media_assets,id'],
-            'direct_files' => ['nullable', 'array'],
-            'direct_files.*' => ['file', 'mimes:' . MediaLibraryController::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
-            'scheduled_at' => ['nullable', 'date'],
-            'action' => ['required', 'in:draft,submit,schedule,publish_now'],
-            'variants' => ['nullable', 'array'],
-        ]);
+        $validated = $request->validate($this->contentValidationRules($maxKb));
 
         $user = auth()->user();
         $action = $request->input('action');
+        if ($content->status === 'published' && $action !== 'draft') {
+            return back()->with('error', 'Already published posts cannot be moved back into submission or scheduling.');
+        }
+
         ['effectiveAction' => $effectiveAction, 'status' => $resolvedStatus, 'autoApproved' => $autoApproved] = $this->resolveSubmissionWorkflow(
             $user,
             $action,
@@ -389,31 +429,44 @@ class ContentStudioController extends Controller
         $newStatus = $action === 'draft' ? $oldStatus : $resolvedStatus;
 
         $uploadedMediaIds = [];
-        if ($request->hasFile('direct_files')) {
-            foreach ($request->file('direct_files') as $uploaded) {
-                $asset = $this->mediaManager->storeAsset($uploaded, null, $user->id);
-                $uploadedMediaIds[] = $asset->id;
+        $newlyUploadedAssets = [];
+        try {
+            if ($request->hasFile('direct_files')) {
+                Gate::authorize('create', MediaAsset::class);
+                foreach ($request->file('direct_files') as $uploaded) {
+                    $asset = $this->mediaManager->storeAsset($uploaded, null, $user->id);
+                    $newlyUploadedAssets[] = $asset;
+                    $uploadedMediaIds[] = $asset->id;
+                }
             }
+        } catch (\RuntimeException $e) {
+            foreach ($newlyUploadedAssets as $cleanup) {
+                $this->mediaManager->deleteAsset($cleanup, force: true);
+            }
+            return back()->withInput()->withErrors(['direct_files' => $e->getMessage()]);
         }
 
-        DB::transaction(function () use ($content, $validated, $user, $newStatus, $oldStatus, $effectiveAction, $autoApproved, $uploadedMediaIds) {
-            $isApprovedState = in_array($newStatus, ['scheduled', 'publishing'], true);
+        $scheduledUtc = ($newStatus === 'scheduled' && !empty($validated['scheduled_at']))
+            ? $this->parseWorkspaceSchedule($validated['scheduled_at'])
+            : $content->scheduled_at;
 
-            $content->update([
-                'campaign_id' => $validated['campaign_id'] ?? null,
-                'category_id' => $validated['category_id'] ?? null,
-                'title' => $validated['title'],
-                'default_caption' => $validated['default_caption'] ?? '',
-                'default_hashtags' => $validated['default_hashtags'] ?? '',
-                'internal_notes' => $validated['internal_notes'] ?? null,
-                'target_platforms' => $validated['target_platforms'],
-                'status' => $newStatus,
-                'scheduled_at' => ($newStatus === 'scheduled' && !empty($validated['scheduled_at']))
-                    ? $validated['scheduled_at']
-                    : $content->scheduled_at,
-                'approved_by' => $isApprovedState ? ($content->approved_by ?? $user->id) : $content->approved_by,
-                'approved_at' => $isApprovedState ? ($content->approved_at ?? now()) : $content->approved_at,
-            ]);
+        try {
+            DB::transaction(function () use ($content, $validated, $user, $newStatus, $oldStatus, $effectiveAction, $autoApproved, $uploadedMediaIds, $scheduledUtc) {
+                $isApprovedState = in_array($newStatus, ['scheduled', 'publishing'], true);
+
+                $content->update([
+                    'campaign_id' => $validated['campaign_id'] ?? null,
+                    'category_id' => $validated['category_id'] ?? null,
+                    'title' => $validated['title'],
+                    'default_caption' => $validated['default_caption'] ?? '',
+                    'default_hashtags' => $validated['default_hashtags'] ?? '',
+                    'internal_notes' => $validated['internal_notes'] ?? null,
+                    'target_platforms' => $validated['target_platforms'],
+                    'status' => $newStatus,
+                    'scheduled_at' => $scheduledUtc,
+                    'approved_by' => $isApprovedState ? ($content->approved_by ?? $user->id) : $content->approved_by,
+                    'approved_at' => $isApprovedState ? ($content->approved_at ?? now()) : $content->approved_at,
+                ]);
 
             // Sync media attachments
             $currentMediaIds = $content->media->pluck('id')->toArray();
@@ -481,14 +534,20 @@ class ContentStudioController extends Controller
                 ]);
             }
 
-            ActivityLog::create([
-                'user_id' => $user->id,
-                'event' => $autoApproved ? 'content_auto_approved' : 'content_updated',
-                'description' => "Updated content '{$content->title}' (Status: {$newStatus}).",
-                'subject_type' => Content::class,
-                'subject_id' => $content->id,
-            ]);
-        });
+                ActivityLog::create([
+                    'user_id' => $user->id,
+                    'event' => $autoApproved ? 'content_auto_approved' : 'content_updated',
+                    'description' => "Updated content '{$content->title}' (Status: {$newStatus}).",
+                    'subject_type' => Content::class,
+                    'subject_id' => $content->id,
+                ]);
+            });
+        } catch (\Throwable $e) {
+            foreach ($newlyUploadedAssets as $cleanup) {
+                $this->mediaManager->deleteAsset($cleanup, force: true);
+            }
+            throw $e;
+        }
 
         if ($effectiveAction === 'publish_now') {
             $this->publishingManager->dispatchContent($content, immediate: true);
@@ -498,7 +557,8 @@ class ContentStudioController extends Controller
             return redirect()->route('publishing.queue')->with('success', $msg);
         } elseif ($effectiveAction === 'schedule') {
             $this->publishingManager->dispatchContent($content, immediate: false);
-            $formattedTime = $content->scheduled_at ? $content->scheduled_at->format('M d, Y h:i A') : 'scheduled time';
+            $tz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+            $formattedTime = $content->scheduled_at ? $content->scheduled_at->copy()->timezone($tz)->format('M d, Y h:i A') : 'scheduled time';
             $msg = $autoApproved
                 ? "Post '{$content->title}' auto-approved and scheduled for {$formattedTime}."
                 : "Post '{$content->title}' scheduled for {$formattedTime}";
@@ -521,6 +581,11 @@ class ContentStudioController extends Controller
             MediaAsset::whereIn('id', $mediaIds)->where('usage_count', '>', 0)->decrement('usage_count');
         }
 
+        // Cancel any pending/scheduled publishing jobs for deleted content cleanly
+        $content->publishingJobs()
+            ->whereIn('status', ['queued', 'scheduled', 'processing', 'failed'])
+            ->update(['status' => 'cancelled', 'locked_at' => null]);
+
         ActivityLog::create([
             'user_id' => auth()->id(),
             'event' => 'content_deleted',
@@ -536,12 +601,14 @@ class ContentStudioController extends Controller
 
     public function drafts(): View
     {
+        Gate::authorize('viewAny', Content::class);
+
         $user = auth()->user();
         $query = Content::with(['media', 'category', 'campaign'])
             ->where('status', 'draft')
             ->latest();
 
-        if ($user->hasRole('Creator')) {
+        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->where('user_id', $user->id);
         }
 

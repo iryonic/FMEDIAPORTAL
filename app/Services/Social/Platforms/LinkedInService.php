@@ -66,11 +66,14 @@ class LinkedInService extends BasePlatformService
         $expiresIn = $data['expires_in'] ?? 5184000;
 
         // Fetch User profile info
-        $userRes = Http::withToken($token)->get('https://api.linkedin.com/v2/userinfo');
+        $userRes = $this->httpClient()->withToken($token)->get('https://api.linkedin.com/v2/userinfo');
+        if ($userRes->failed() || empty($userRes->json()['sub'])) {
+            throw new \RuntimeException('Failed to fetch LinkedIn user profile metadata.');
+        }
         $userInfo = $userRes->json();
 
         return [
-            'account_id' => $userInfo['sub'] ?? 'li_user_' . uniqid(),
+            'account_id' => $userInfo['sub'],
             'account_name' => $userInfo['name'] ?? 'LinkedIn Account',
             'account_username' => $userInfo['email'] ?? ($userInfo['name'] ?? 'linkedin_user'),
             'account_avatar' => $userInfo['picture'] ?? null,
@@ -84,23 +87,27 @@ class LinkedInService extends BasePlatformService
     public function refreshToken(SocialAccount $account): bool
     {
         $creds = $this->getCredentials();
-        if (!$this->isConfigured() || !$account->refresh_token) {
+        $refresh = $account->decrypted_refresh_token;
+        if (!$this->isConfigured() || !$refresh) {
             return false;
         }
 
-        $refresh = $account->decrypted_token;
-        $res = Http::asForm()->post('https://www.linkedin.com/oauth/v2/accessToken', [
+        $res = $this->httpClient()->asForm()->post('https://www.linkedin.com/oauth/v2/accessToken', [
             'grant_type' => 'refresh_token',
             'refresh_token' => $refresh,
             'client_id' => $creds['client_id'],
             'client_secret' => $creds['client_secret'],
         ]);
 
-        if ($res->successful()) {
+        if ($res->successful() && !empty($res->json()['access_token'])) {
             $data = $res->json();
             $account->setAccessTokenEncrypted($data['access_token']);
+            if (!empty($data['refresh_token'])) {
+                $account->setRefreshTokenEncrypted($data['refresh_token']);
+            }
             $account->token_expires_at = now()->addSeconds($data['expires_in'] ?? 5184000);
             $account->connection_status = 'connected';
+            $account->error_message = null;
             $account->save();
             return true;
         }
@@ -166,9 +173,9 @@ class LinkedInService extends BasePlatformService
                 'isReshareDisabledByAuthor' => filter_var($vSettings['disable_reshare'] ?? false, FILTER_VALIDATE_BOOLEAN),
             ];
 
-            $res = Http::withToken($token)
+            $res = $this->httpClient()->withToken($token)
                 ->withHeaders([
-                    'LinkedIn-Version' => '202401',
+                    'LinkedIn-Version' => '202501',
                     'X-Restli-Protocol-Version' => '2.0.0',
                 ])
                 ->post('https://api.linkedin.com/rest/posts', $payload);
@@ -180,7 +187,10 @@ class LinkedInService extends BasePlatformService
                 ];
             }
 
-            $postUrn = $res->header('x-restli-id') ?? ($res->json()['id'] ?? 'urn:li:share:' . uniqid());
+            $postUrn = $res->header('x-restli-id') ?? ($res->json()['id'] ?? null);
+            if (!$postUrn) {
+                return ['success' => false, 'error' => 'LinkedIn API did not return a post URN.'];
+            }
             return [
                 'success' => true,
                 'external_id' => $postUrn,

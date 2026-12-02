@@ -168,7 +168,7 @@
                     <p class="text-[13px] text-[#52525B] line-clamp-2 mt-1">{{ $item->default_caption }}</p>
 
                     <div class="flex items-center gap-1.5 mt-3 flex-wrap">
-                        @foreach($item->target_platforms as $p)
+                        @foreach($item->target_platforms ?? [] as $p)
                             <x-ui.platform-badge :platform="$p" />
                         @endforeach
                     </div>
@@ -176,8 +176,8 @@
 
                 <div class="pt-3.5 border-t border-[#E4E4E7] flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
-                        <img src="{{ $item->author->avatar_url }}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E4E4E7]">
-                        <span class="text-[13px] font-medium text-[#111114] truncate">{{ $item->author->name }}</span>
+                        <img src="{{ $item->author?->avatar_url }}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E4E4E7]">
+                        <span class="text-[13px] font-medium text-[#111114] truncate">{{ $item->author?->name ?? 'Former Staff' }}</span>
                     </div>
 
                     <div class="flex items-center gap-1.5 shrink-0">

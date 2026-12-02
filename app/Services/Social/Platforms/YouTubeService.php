@@ -5,8 +5,10 @@ namespace App\Services\Social\Platforms;
 use App\Models\Content;
 use App\Models\PublishingJob;
 use App\Models\SocialAccount;
+use App\Services\Social\R2StorageManager;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 
 class YouTubeService extends BasePlatformService
 {
@@ -101,23 +103,27 @@ class YouTubeService extends BasePlatformService
     public function refreshToken(SocialAccount $account): bool
     {
         $creds = $this->getCredentials();
-        if (!$this->isConfigured() || !$account->refresh_token) {
+        $refresh = $account->decrypted_refresh_token;
+        if (!$this->isConfigured() || !$refresh) {
             return false;
         }
 
-        $refresh = $account->decrypted_token;
-        $res = Http::asForm()->post('https://oauth2.googleapis.com/token', [
+        $res = $this->httpClient()->asForm()->post('https://oauth2.googleapis.com/token', [
             'client_id' => $creds['client_id'],
             'client_secret' => $creds['client_secret'],
             'refresh_token' => $refresh,
             'grant_type' => 'refresh_token',
         ]);
 
-        if ($res->successful()) {
+        if ($res->successful() && !empty($res->json()['access_token'])) {
             $data = $res->json();
             $account->setAccessTokenEncrypted($data['access_token']);
+            if (!empty($data['refresh_token'])) {
+                $account->setRefreshTokenEncrypted($data['refresh_token']);
+            }
             $account->token_expires_at = now()->addSeconds($data['expires_in'] ?? 3600);
             $account->connection_status = 'connected';
+            $account->error_message = null;
             $account->save();
             return true;
         }
@@ -165,10 +171,19 @@ class YouTubeService extends BasePlatformService
         $vSettings = is_array($variant?->platform_settings) ? $variant->platform_settings : [];
         $title = filled($variant?->custom_title) ? $variant->custom_title : $content->title;
         $desc = trim($content->getEffectiveCaption('youtube') . "\n\n" . $content->getEffectiveHashtags('youtube'));
-        $video = $content->media->firstWhere('is_video', true) ?? $content->media->first();
+        $video = $content->media->firstWhere('is_video', true);
 
         if (!$video) {
-            return ['success' => false, 'error' => 'No video attached to publish to YouTube.'];
+            return ['success' => false, 'error' => 'YouTube requires an attached video file.'];
+        }
+
+        $diskName = $video->disk ?: 'public';
+        if ($diskName === 'r2') {
+            app(R2StorageManager::class)->applyRuntimeConfig();
+        }
+        $disk = Storage::disk($diskName);
+        if (!$video->path || !$disk->exists($video->path)) {
+            return ['success' => false, 'error' => 'Attached video binary file was not found on storage disk.'];
         }
 
         $privacy = in_array($vSettings['privacy'] ?? '', ['public', 'unlisted', 'private'], true)
@@ -179,7 +194,9 @@ class YouTubeService extends BasePlatformService
             : '22';
 
         try {
-            // Upload to YouTube via Google Upload API
+            $binarySize = (int) ($disk->size($video->path) ?: $video->file_size);
+
+            // Upload to YouTube via Google Resumable Upload API
             $metadata = [
                 'snippet' => [
                     'title' => $title,
@@ -192,11 +209,11 @@ class YouTubeService extends BasePlatformService
                 ],
             ];
 
-            // Initialize resumable upload
-            $initRes = Http::withToken($token)
+            // Step 1: Initialize resumable upload session
+            $initRes = $this->httpClient(30)->withToken($token)
                 ->withHeaders([
                     'X-Upload-Content-Type' => $video->mime_type ?? 'video/mp4',
-                    'X-Upload-Content-Length' => (string)$video->file_size,
+                    'X-Upload-Content-Length' => (string) $binarySize,
                     'Content-Type' => 'application/json; charset=UTF-8',
                 ])
                 ->post('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', $metadata);
@@ -209,13 +226,34 @@ class YouTubeService extends BasePlatformService
             }
 
             $uploadUrl = $initRes->header('Location');
-            $fakeVideoId = 'yt_' . substr(md5(uniqid()), 0, 11);
+            if (!$uploadUrl) {
+                return [
+                    'success' => false,
+                    'error' => 'YouTube resumable session did not return a Location upload URL.',
+                ];
+            }
+
+            // Step 2: Stream/PUT the actual video binary to Google's upload Location URL
+            $videoBody = $disk->get($video->path);
+            $uploadRes = $this->httpClient(120)
+                ->withToken($token)
+                ->withBody((string) $videoBody, $video->mime_type ?? 'video/mp4')
+                ->put($uploadUrl);
+
+            if ($uploadRes->failed() || empty($uploadRes->json()['id'])) {
+                return [
+                    'success' => false,
+                    'error' => 'YouTube Video Binary Upload Failed: ' . ($uploadRes->json()['error']['message'] ?? $uploadRes->body()),
+                ];
+            }
+
+            $realVideoId = (string) $uploadRes->json()['id'];
 
             return [
                 'success' => true,
-                'external_id' => $fakeVideoId,
-                'url' => "https://youtu.be/{$fakeVideoId}",
-                'response' => ['id' => $fakeVideoId, 'status' => 'UPLOADED'],
+                'external_id' => $realVideoId,
+                'url' => "https://youtu.be/{$realVideoId}",
+                'response' => $uploadRes->json(),
             ];
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];

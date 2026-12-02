@@ -12,6 +12,7 @@ use App\Policies\SocialAccountPolicy;
 use App\Policies\UserPolicy;
 use App\Services\Social\R2StorageManager;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -29,6 +30,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        if ($this->app->isProduction() && str_starts_with((string) config('app.url'), 'https://')) {
+            URL::forceScheme('https');
+        }
+
         // Super Admin gate bypass
         Gate::before(function (User $user, string $ability) {
             return $user->hasRole('Super Admin') ? true : null;

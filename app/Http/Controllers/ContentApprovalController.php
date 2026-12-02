@@ -143,6 +143,10 @@ class ContentApprovalController extends Controller
     {
         Gate::authorize('approve', $content);
 
+        if (in_array($content->status, ['published', 'cancelled'], true)) {
+            return back()->with('error', "Post '{$content->title}' is already {$content->status} and cannot be re-approved.");
+        }
+
         $validated = $request->validate([
             'comments' => ['nullable', 'string'],
             'schedule_type' => ['required', 'in:now,scheduled,approved_only'],
@@ -151,12 +155,19 @@ class ContentApprovalController extends Controller
 
         $user = auth()->user();
         $scheduleType = $validated['schedule_type'];
+        $utcScheduledAt = null;
+        if ($scheduleType === 'scheduled' && !empty($validated['scheduled_at'])) {
+            $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+            $utcScheduledAt = \Carbon\Carbon::parse($validated['scheduled_at'], $workspaceTz)
+                ->setTimezone(config('app.timezone', 'UTC'))
+                ->toDateTimeString();
+        }
 
         $this->publishingManager->approveAndDispatch(
             $content,
             $user,
             $scheduleType,
-            $validated['scheduled_at'] ?? null,
+            $utcScheduledAt,
             $validated['comments'] ?? null,
             'Approved by editor'
         );
@@ -164,7 +175,8 @@ class ContentApprovalController extends Controller
         if ($scheduleType === 'now') {
             return redirect()->route('publishing.queue')->with('success', "Post '{$content->title}' approved and sent for immediate publishing.");
         } elseif ($scheduleType === 'scheduled') {
-            return redirect()->route('calendar.index')->with('success', "Post '{$content->title}' approved and scheduled for " . $content->fresh()->scheduled_at->format('M d, Y h:i A'));
+            $tz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+            return redirect()->route('calendar.index')->with('success', "Post '{$content->title}' approved and scheduled for " . $content->fresh()->scheduled_at->copy()->timezone($tz)->format('M d, Y h:i A'));
         }
 
         return redirect()->route('approvals.index')->with('success', "Post '{$content->title}' approved.");
@@ -173,6 +185,10 @@ class ContentApprovalController extends Controller
     public function reject(Request $request, Content $content): RedirectResponse
     {
         Gate::authorize('reject', $content);
+
+        if (in_array($content->status, ['published', 'cancelled'], true)) {
+            return back()->with('error', "Post '{$content->title}' is already {$content->status} and cannot be rejected.");
+        }
 
         $validated = $request->validate([
             'reason' => ['required', 'string', 'min:5'],
@@ -183,6 +199,8 @@ class ContentApprovalController extends Controller
         $oldStatus = $content->status;
 
         $content->status = 'rejected';
+        $content->approved_by = null;
+        $content->approved_at = null;
         $content->save();
 
         ContentApproval::create([
@@ -214,7 +232,11 @@ class ContentApprovalController extends Controller
 
     public function requestRevision(Request $request, Content $content): RedirectResponse
     {
-        Gate::authorize('approve', $content);
+        Gate::authorize('requestRevision', $content);
+
+        if (in_array($content->status, ['published', 'cancelled'], true)) {
+            return back()->with('error', "Post '{$content->title}' is already {$content->status} and cannot be returned for revision.");
+        }
 
         $validated = $request->validate([
             'comments' => ['required', 'string', 'min:5'],
@@ -224,6 +246,8 @@ class ContentApprovalController extends Controller
         $oldStatus = $content->status;
 
         $content->status = 'revision_requested';
+        $content->approved_by = null;
+        $content->approved_at = null;
         $content->save();
 
         ContentApproval::create([

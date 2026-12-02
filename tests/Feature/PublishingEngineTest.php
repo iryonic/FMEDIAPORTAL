@@ -166,10 +166,14 @@ class PublishingEngineTest extends TestCase
             'client_secret' => 'li_test_secret',
         ], 'oauth', isEncrypted: true);
 
+        \Illuminate\Support\Facades\Storage::fake('public');
+        \Illuminate\Support\Facades\Storage::disk('public')->put('media/videos/yt-dispatch.mp4', 'youtube-binary-video-stream');
+
         Http::fake([
             'https://www.googleapis.com/upload/youtube/v3/videos*' => Http::response(['status' => 'ok'], 200, [
                 'Location' => 'https://upload.youtube.test/session-123',
             ]),
+            'https://upload.youtube.test/*' => Http::response(['id' => 'yt_real_vid_999'], 200),
             'https://api.linkedin.com/rest/posts' => Http::response(['id' => 'urn:li:share:998877'], 201, [
                 'x-restli-id' => 'urn:li:share:998877',
             ]),

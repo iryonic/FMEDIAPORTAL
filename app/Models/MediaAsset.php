@@ -69,6 +69,11 @@ class MediaAsset extends Model
 
     private function resolveDiskUrl(string $path): string
     {
+        $path = trim($path);
+        if ($path === '' || $this->is_purged) {
+            return '';
+        }
+
         if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://') || str_starts_with($path, '/')) {
             return (string) \App\Services\SiteContentManager::normalizeLocalMediaUrl($path);
         }
@@ -90,14 +95,23 @@ class MediaAsset extends Model
 
     public function getUrlAttribute(): string
     {
+        if ($this->is_purged) {
+            return '';
+        }
+
         return $this->resolveDiskUrl((string) $this->path);
     }
 
     public function getThumbnailUrlAttribute(): string
     {
+        if ($this->is_purged) {
+            return '';
+        }
+
         if ($this->thumbnail_path) {
             return $this->resolveDiskUrl((string) $this->thumbnail_path);
         }
+
         return $this->url;
     }
 
@@ -127,7 +141,7 @@ class MediaAsset extends Model
             return false;
         }
 
-        $tags = array_map('strtolower', $this->tags ?? []);
+        $tags = array_map('strtolower', array_filter(is_array($this->tags) ? $this->tags : [], 'is_string'));
         if (array_intersect($tags, ['reel', 'reels', 'short', 'shorts', 'vertical'])) {
             return true;
         }

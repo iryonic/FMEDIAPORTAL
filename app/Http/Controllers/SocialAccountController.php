@@ -49,13 +49,14 @@ class SocialAccountController extends Controller
 
         try {
             $service = $this->accountManager->getPlatform($platform);
+            $canonicalSlug = $service->getPlatformSlug();
 
             if (!$service->isConfigured()) {
                 return redirect()->route('social.integrations')->with('error', "{$service->getPlatformName()} integration is not configured. Please enter your API Client ID and Secret first.");
             }
 
             $state = Str::random(40);
-            session()->put("oauth_state_{$platform}", $state);
+            session()->put("oauth_state_{$canonicalSlug}", $state);
 
             $authUrl = $service->getOAuthRedirectUrl($state);
 
@@ -69,9 +70,20 @@ class SocialAccountController extends Controller
     {
         Gate::authorize('connect', SocialAccount::class);
 
+        try {
+            $service = $this->accountManager->getPlatform($platform);
+            $canonicalSlug = $service->getPlatformSlug();
+        } catch (\Throwable $e) {
+            return redirect()->route('social.accounts')->with('error', 'Unsupported social platform requested.');
+        }
+
         $code = $request->input('code');
         $state = $request->input('state');
-        $savedState = session()->pull("oauth_state_{$platform}");
+        $savedState = session()->pull("oauth_state_{$canonicalSlug}");
+
+        if (!$savedState || !$state || !hash_equals((string) $savedState, (string) $state)) {
+            return redirect()->route('social.accounts')->with('error', 'OAuth state verification failed or expired. Please try connecting again.');
+        }
 
         if (!$code) {
             $err = $request->input('error_description') ?? $request->input('error') ?? 'Authorisation was cancelled or denied.';
@@ -79,17 +91,16 @@ class SocialAccountController extends Controller
         }
 
         try {
-            $service = $this->accountManager->getPlatform($platform);
             $accountData = $service->handleOAuthCallback($code);
 
             $platformModel = SocialPlatform::firstOrCreate(
-                ['slug' => $platform],
+                ['slug' => $canonicalSlug],
                 ['name' => $service->getPlatformName(), 'is_active' => true]
             );
 
             $account = SocialAccount::updateOrCreate(
                 [
-                    'platform_slug' => $platform,
+                    'platform_slug' => $canonicalSlug,
                     'account_id' => $accountData['account_id'],
                 ],
                 [
@@ -100,6 +111,7 @@ class SocialAccountController extends Controller
                     'token_expires_at' => !empty($accountData['expires_in']) ? now()->addSeconds($accountData['expires_in']) : null,
                     'connection_status' => 'connected',
                     'capabilities' => $accountData['capabilities'] ?? [],
+                    'metrics' => $accountData['metrics'] ?? null,
                     'error_message' => null,
                     'connected_by' => auth()->id(),
                     'last_synced_at' => now(),

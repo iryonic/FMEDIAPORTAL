@@ -153,14 +153,14 @@
                             <div class="min-w-0">
                                 <span class="text-[14px] font-medium text-[#111114] block truncate">{{ $post->title }}</span>
                                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[12px] text-[#52525B]">
-                                    <span>{{ $post->author->name }}</span>
+                                    <span>{{ $post->author?->name ?? 'Former Staff' }}</span>
                                     <span aria-hidden="true">&bull;</span>
                                     <span class="text-[#A16207] font-semibold tabular-nums">{{ $post->scheduled_at ? $post->scheduled_at->format('M d, h:i A') : 'Pending' }}</span>
                                 </div>
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5 flex-wrap shrink-0">
-                            @foreach($post->target_platforms as $target)
+                            @foreach($post->target_platforms ?? [] as $target)
                                 <x-ui.platform-badge :platform="$target" />
                             @endforeach
                         </div>

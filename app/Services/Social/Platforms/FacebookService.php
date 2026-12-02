@@ -47,7 +47,7 @@ class FacebookService extends BasePlatformService
     {
         $creds = $this->getCredentials();
 
-        $response = Http::get('https://graph.facebook.com/v21.0/oauth/access_token', [
+        $response = $this->httpClient()->get('https://graph.facebook.com/v21.0/oauth/access_token', [
             'client_id' => $creds['client_id'],
             'client_secret' => $creds['client_secret'],
             'redirect_uri' => $this->getRedirectUri(),
@@ -59,10 +59,19 @@ class FacebookService extends BasePlatformService
         }
 
         $tokenData = $response->json();
-        $userToken = $tokenData['access_token'];
+        $shortUserToken = $tokenData['access_token'];
+
+        // Exchange short-lived user token for 60-day long-lived user token before fetching long-lived Page tokens
+        $exchangeRes = $this->httpClient()->get('https://graph.facebook.com/v21.0/oauth/access_token', [
+            'grant_type' => 'fb_exchange_token',
+            'client_id' => $creds['client_id'],
+            'client_secret' => $creds['client_secret'],
+            'fb_exchange_token' => $shortUserToken,
+        ]);
+        $userToken = $exchangeRes->successful() ? ($exchangeRes->json()['access_token'] ?? $shortUserToken) : $shortUserToken;
 
         // Get Page tokens
-        $pagesRes = Http::withToken($userToken)->get('https://graph.facebook.com/v21.0/me/accounts', [
+        $pagesRes = $this->httpClient()->withToken($userToken)->get('https://graph.facebook.com/v21.0/me/accounts', [
             'fields' => 'id,name,access_token,category,picture',
         ]);
 
@@ -79,14 +88,35 @@ class FacebookService extends BasePlatformService
             'account_avatar' => $firstPage['picture']['data']['url'] ?? null,
             'access_token' => $firstPage['access_token'],
             'refresh_token' => null,
-            'expires_in' => 5184000,
+            'expires_in' => $exchangeRes->successful() ? ($exchangeRes->json()['expires_in'] ?? 5184000) : null,
             'capabilities' => ['text', 'single_image', 'multiple_images', 'video', 'links'],
         ];
     }
 
     public function refreshToken(SocialAccount $account): bool
     {
-        return true;
+        $token = $account->decrypted_token;
+        if (!$token) {
+            $account->connection_status = 'reauth_required';
+            $account->save();
+            return false;
+        }
+
+        $check = $this->httpClient()->withToken($token)->get("https://graph.facebook.com/v21.0/{$account->account_id}", [
+            'fields' => 'id,name',
+        ]);
+
+        if ($check->successful()) {
+            $account->connection_status = 'connected';
+            $account->last_synced_at = now();
+            $account->save();
+            return true;
+        }
+
+        $account->connection_status = 'reauth_required';
+        $account->error_message = 'Facebook Page token expired or revoked. Please reconnect.';
+        $account->save();
+        return false;
     }
 
     public function validateContent(Content $content, ?array $variantSettings = []): array
@@ -121,21 +151,18 @@ class FacebookService extends BasePlatformService
 
         try {
             if ($media && $media->is_video) {
-                $res = Http::post("https://graph-video.facebook.com/v21.0/{$account->account_id}/videos", [
+                $res = $this->httpClient(30)->withToken($token)->post("https://graph-video.facebook.com/v21.0/{$account->account_id}/videos", [
                     'file_url' => $media->url,
                     'description' => $message,
-                    'access_token' => $token,
                 ]);
             } elseif ($media && $media->is_image) {
-                $res = Http::post("https://graph.facebook.com/v21.0/{$account->account_id}/photos", [
+                $res = $this->httpClient()->withToken($token)->post("https://graph.facebook.com/v21.0/{$account->account_id}/photos", [
                     'url' => $media->url,
                     'message' => $message,
-                    'access_token' => $token,
                 ]);
             } else {
-                $res = Http::post("https://graph.facebook.com/v21.0/{$account->account_id}/feed", [
+                $res = $this->httpClient()->withToken($token)->post("https://graph.facebook.com/v21.0/{$account->account_id}/feed", [
                     'message' => $message,
-                    'access_token' => $token,
                 ]);
             }
 
@@ -146,7 +173,14 @@ class FacebookService extends BasePlatformService
                 ];
             }
 
-            $postId = $res->json()['id'] ?? $res->json()['post_id'];
+            $postId = $res->json()['post_id'] ?? $res->json()['id'] ?? null;
+            if (!$postId) {
+                return [
+                    'success' => false,
+                    'error' => 'Facebook API did not return a published post identifier.',
+                ];
+            }
+
             return [
                 'success' => true,
                 'external_id' => $postId,

@@ -22,25 +22,28 @@ class TeamController extends Controller
 
         $currentUser = auth()->user();
         $query = User::with('roles')->latest();
+        $roles = Role::all();
 
-        if ($role = $request->input('role')) {
-            $query->role($role);
+        $roleFilter = $request->string('role')->trim()->value();
+        if ($roleFilter !== '' && $roles->contains('name', $roleFilter)) {
+            $query->role($roleFilter);
         }
 
-        if ($status = $request->input('status')) {
-            $query->where('status', $status);
+        $statusFilter = $request->string('status')->trim()->value();
+        if ($statusFilter !== '' && in_array($statusFilter, ['active', 'inactive', 'suspended'], true)) {
+            $query->where('status', $statusFilter);
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('email', 'like', "%{$search}%")
-                  ->orWhere('role_title', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('name', 'like', "%{$escaped}%")
+                  ->orWhere('email', 'like', "%{$escaped}%")
+                  ->orWhere('role_title', 'like', "%{$escaped}%");
             });
         }
 
         $users = $query->paginate(15)->withQueryString();
-        $roles = Role::all();
 
         return view('team.index', compact('users', 'roles'));
     }
@@ -55,10 +58,11 @@ class TeamController extends Controller
             'contents as pending_posts' => fn($q) => $q->whereIn('status', ['submitted', 'under_review']),
         ])->latest();
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('email', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('name', 'like', "%{$escaped}%")
+                  ->orWhere('email', 'like', "%{$escaped}%");
             });
         }
 
@@ -123,6 +127,18 @@ class TeamController extends Controller
             return back()->with('error', 'You cannot deactivate your own active account.');
         }
 
+        if ($user->hasRole('Super Admin') && !empty($validated['role']) && $validated['role'] !== 'Super Admin') {
+            if ($user->id === $currentUser->id || User::role('Super Admin')->where('status', 'active')->count() <= 1) {
+                return back()->with('error', 'Cannot demote yourself or the sole remaining Super Admin account.');
+            }
+        }
+
+        if ($user->hasRole('Super Admin') && isset($validated['status']) && $validated['status'] !== 'active') {
+            if (User::role('Super Admin')->where('status', 'active')->count() <= 1) {
+                return back()->with('error', 'Cannot suspend or deactivate the sole active Super Admin account.');
+            }
+        }
+
         $user->update([
             'name' => trim($validated['name']),
             'email' => Str::lower(trim($validated['email'])),
@@ -135,6 +151,10 @@ class TeamController extends Controller
 
         if ($currentUser->hasRole('Super Admin') && !empty($validated['role'])) {
             $user->syncRoles([$validated['role']]);
+        }
+
+        if ($user->status !== 'active' && config('session.driver') === 'database') {
+            DB::table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
         }
 
         ActivityLog::create([
@@ -163,8 +183,16 @@ class TeamController extends Controller
         }
 
         $newStatus = ($user->status === 'active') ? 'inactive' : 'active';
+        if ($user->hasRole('Super Admin') && $newStatus !== 'active' && User::role('Super Admin')->where('status', 'active')->count() <= 1) {
+            return back()->with('error', 'Cannot deactivate the sole remaining active Super Admin.');
+        }
+
         $user->status = $newStatus;
         $user->save();
+
+        if ($newStatus !== 'active' && config('session.driver') === 'database') {
+            DB::table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
+        }
 
         ActivityLog::create([
             'user_id' => auth()->id(),
@@ -187,6 +215,10 @@ class TeamController extends Controller
             'remember_token' => Str::random(60),
         ])->save();
 
+        if (config('session.driver') === 'database') {
+            DB::table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
+        }
+
         ActivityLog::create([
             'user_id' => auth()->id(),
             'event' => 'user_password_reset_by_admin',
@@ -206,6 +238,14 @@ class TeamController extends Controller
 
         if ($user->id === auth()->id()) {
             return back()->with('error', 'You cannot delete your own account.');
+        }
+
+        if ($user->hasRole('Super Admin') && User::role('Super Admin')->count() <= 1) {
+            return back()->with('error', 'Cannot delete the sole remaining Super Admin account.');
+        }
+
+        if (config('session.driver') === 'database') {
+            DB::table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
         }
 
         $name = $user->name;

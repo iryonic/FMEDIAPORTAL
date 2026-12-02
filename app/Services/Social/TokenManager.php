@@ -19,7 +19,7 @@ class TokenManager
      */
     public function refreshExpiringTokens(): array
     {
-        $expiringAccounts = SocialAccount::where('connection_status', 'connected')
+        $expiringAccounts = SocialAccount::whereIn('connection_status', ['connected', 'expiring'])
             ->whereNotNull('token_expires_at')
             ->where('token_expires_at', '<=', now()->addDays(7))
             ->get();

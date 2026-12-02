@@ -66,10 +66,14 @@ class VideoShowcase extends Model
         if ($this->thumbnail_url) {
             return \App\Services\SiteContentManager::normalizeLocalMediaUrl($this->thumbnail_url);
         }
-        if ($this->thumbnailAsset) {
+        if ($this->thumbnailAsset && !$this->thumbnailAsset->is_purged) {
             return $this->thumbnailAsset->url;
         }
-        return $this->mediaAsset?->thumbnail_url ?: $this->mediaAsset?->url;
+        if ($this->mediaAsset && !$this->mediaAsset->is_purged && $this->mediaAsset->has_thumbnail_image) {
+            return $this->mediaAsset->thumbnail_url;
+        }
+
+        return null;
     }
 
     public function getResolvedVideoUrlAttribute(): ?string

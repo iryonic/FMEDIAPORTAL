@@ -39,7 +39,7 @@
 
                 <div class="pt-3.5 border-t border-[#E4E4E7] flex items-center justify-between gap-2">
                     <div class="flex items-center gap-1 flex-wrap min-w-0">
-                        @foreach($draft->target_platforms as $p)
+                        @foreach($draft->target_platforms ?? [] as $p)
                             <x-ui.platform-badge :platform="$p" />
                         @endforeach
                     </div>

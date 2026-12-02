@@ -308,24 +308,63 @@ class SiteContentManager
     }
 
     /**
+     * Validate and sanitize URLs to safe relative paths (single leading '/') or http(s) URLs.
+     */
+    public static function sanitizeSafeUrl(?string $value, bool $allowFragment = true): ?string
+    {
+        $trimmed = trim((string) $value);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $collapsed = preg_replace('/[\x00-\x20\s]+/', '', strtolower($trimmed)) ?? '';
+        if (
+            str_contains($collapsed, 'javascript:') ||
+            str_contains($collapsed, 'vbscript:') ||
+            str_contains($collapsed, 'data:') ||
+            str_contains($collapsed, 'file:')
+        ) {
+            return null;
+        }
+
+        if ($allowFragment && str_starts_with($trimmed, '#')) {
+            return $trimmed;
+        }
+
+        if (preg_match('~^/(?!/)~', $trimmed) === 1) {
+            return $trimmed;
+        }
+
+        if (preg_match('~^https?://~i', $trimmed) === 1 && filter_var($trimmed, FILTER_VALIDATE_URL)) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($collapsed, 'mailto:')) {
+            return $trimmed;
+        }
+
+        return null;
+    }
+
+    /**
      * Rewrite relative (/images/, /storage/) or stale localhost/127.0.0.1 asset URLs to the active app origin.
      */
     public static function normalizeLocalMediaUrl(?string $value): ?string
     {
-        $trimmed = trim((string) $value);
-        if ($trimmed === '') {
-            return $value;
+        $safe = self::sanitizeSafeUrl($value);
+        if ($safe === null) {
+            return null;
         }
 
-        if (str_starts_with($trimmed, '/images/') || str_starts_with($trimmed, '/storage/')) {
-            return url($trimmed);
+        if (str_starts_with($safe, '/images/') || str_starts_with($safe, '/storage/')) {
+            return url($safe);
         }
 
-        if (preg_match('~^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?(/(?:images|storage)/.+)$~i', $trimmed, $m)) {
+        if (preg_match('~^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?(/(?:images|storage)/.+)$~i', $safe, $m)) {
             return url($m[1]);
         }
 
-        return $trimmed;
+        return $safe;
     }
 
     public static function resolveMediaUrl(?string $value): ?string

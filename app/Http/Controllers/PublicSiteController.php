@@ -53,11 +53,11 @@ class PublicSiteController extends Controller
             ->take(4)
             ->get();
 
-        $studioAssets = MediaAsset::query()
-            ->where('mime_type', 'like', 'image/%')
-            ->latest()
-            ->take(6)
-            ->get();
+        // Use only images explicitly tied to published showcase items (never expose private draft library uploads)
+        $studioAssets = $portfolioProjects
+            ->pluck('mediaAsset')
+            ->filter(fn ($m) => $m && $m->purged_at === null && $m->is_image)
+            ->values();
 
         if (filled($site['site_brands_custom_list'] ?? '')) {
             $brandClients = collect(explode(',', $site['site_brands_custom_list']))
@@ -110,15 +110,16 @@ class PublicSiteController extends Controller
         $site = SiteContentManager::all();
         $query = PortfolioProject::published()->with(['mediaAsset', 'content.media', 'author']);
 
-        if ($discipline = $request->input('discipline')) {
+        if ($discipline = $request->string('discipline')->trim()->value()) {
             $query->where('discipline', $discipline);
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('client_name', 'like', "%{$search}%")
-                  ->orWhere('summary', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('client_name', 'like', "%{$escaped}%")
+                  ->orWhere('summary', 'like', "%{$escaped}%");
             });
         }
 
@@ -133,15 +134,16 @@ class PublicSiteController extends Controller
         $site = SiteContentManager::all();
         $query = VideoShowcase::published()->with(['mediaAsset', 'thumbnailAsset', 'producer']);
 
-        if ($category = $request->input('category')) {
+        if ($category = $request->string('category')->trim()->value()) {
             $query->where('category_label', $category);
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('client_name', 'like', "%{$search}%")
-                  ->orWhere('description', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('client_name', 'like', "%{$escaped}%")
+                  ->orWhere('description', 'like', "%{$escaped}%");
             });
         }
 
@@ -156,29 +158,30 @@ class PublicSiteController extends Controller
         $site = SiteContentManager::all();
         $query = BlogPost::published()->with(['author', 'category', 'mediaAsset', 'videoAsset']);
 
-        if ($categorySlug = $request->input('category')) {
+        if ($categorySlug = $request->string('category')->trim()->value()) {
             $query->whereHas('category', fn ($q) => $q->where('slug', $categorySlug));
         }
 
-        if ($format = $request->input('format')) {
+        if ($format = $request->string('format')->trim()->value()) {
             $query->where('format_label', $format);
         }
 
-        if ($tag = trim((string) $request->input('tag', ''))) {
+        if ($tag = $request->string('tag')->trim()->value()) {
             $query->whereJsonContains('tags', $tag);
         }
 
-        if ($search = $request->input('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                  ->orWhere('subtitle', 'like', "%{$search}%")
-                  ->orWhere('excerpt', 'like', "%{$search}%")
-                  ->orWhere('body', 'like', "%{$search}%")
-                  ->orWhere('location_tag', 'like', "%{$search}%");
+        if ($search = $request->string('search')->trim()->value()) {
+            $escaped = addcslashes($search, '%_\\');
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                  ->orWhere('subtitle', 'like', "%{$escaped}%")
+                  ->orWhere('excerpt', 'like', "%{$escaped}%")
+                  ->orWhere('body', 'like', "%{$escaped}%")
+                  ->orWhere('location_tag', 'like', "%{$escaped}%");
             });
         }
 
-        match ($request->input('sort', 'latest')) {
+        match ($request->string('sort', 'latest')->trim()->value()) {
             'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at'),
             'quick' => $query->orderBy('read_time_minutes')->orderByDesc('published_at'),
             default => $query->orderByDesc('is_featured')->orderByDesc('published_at'),
@@ -232,8 +235,12 @@ class PublicSiteController extends Controller
             ->where('slug', $slug)
             ->firstOrFail();
 
-        $post->increment('views_count');
-        $post->refresh();
+        $viewKey = 'viewed_blog_' . $post->id;
+        if (!session()->has($viewKey)) {
+            $post->increment('views_count');
+            session()->put($viewKey, true);
+            $post->refresh();
+        }
 
         $galleryAssets = $post->galleryAssets();
 

@@ -179,13 +179,18 @@ class InstagramService extends BasePlatformService
 
         $caption = trim($content->getEffectiveCaption('instagram') . "\n\n" . $content->getEffectiveHashtags('instagram'));
         $media = $content->media->first();
+        if (!$media) {
+            return [
+                'success' => false,
+                'error' => 'Instagram requires at least one image or video attachment.',
+            ];
+        }
 
         try {
             // Instagram Publishing Flow: Step 1 Create Container, Step 2 Publish Container
             $mediaUrl = $media->url;
             $containerParams = [
                 'caption' => $caption,
-                'access_token' => $token,
             ];
 
             if ($media->is_video) {
@@ -196,9 +201,10 @@ class InstagramService extends BasePlatformService
             }
 
             // Step 1: Create media container
-            $containerRes = Http::post("https://graph.facebook.com/v21.0/{$account->account_id}/media", $containerParams);
+            $containerRes = $this->httpClient()->withToken($token)
+                ->post("https://graph.facebook.com/v21.0/{$account->account_id}/media", $containerParams);
 
-            if ($containerRes->failed()) {
+            if ($containerRes->failed() || empty($containerRes->json()['id'])) {
                 $errMsg = $containerRes->json()['error']['message'] ?? $containerRes->body();
                 return [
                     'success' => false,
@@ -208,13 +214,30 @@ class InstagramService extends BasePlatformService
 
             $creationId = $containerRes->json()['id'];
 
-            // Step 2: Publish media container
-            $publishRes = Http::post("https://graph.facebook.com/v21.0/{$account->account_id}/media_publish", [
-                'creation_id' => $creationId,
-                'access_token' => $token,
-            ]);
+            // Wait briefly for video/Reels container processing when Graph status endpoint indicates IN_PROGRESS
+            if ($media->is_video && !app()->runningUnitTests()) {
+                for ($poll = 0; $poll < 6; $poll++) {
+                    $statusRes = $this->httpClient()->withToken($token)->get("https://graph.facebook.com/v21.0/{$creationId}", [
+                        'fields' => 'status_code',
+                    ]);
+                    $code = $statusRes->json()['status_code'] ?? null;
+                    if ($code === 'FINISHED' || !$statusRes->successful()) {
+                        break;
+                    }
+                    if ($code === 'ERROR' || $code === 'EXPIRED') {
+                        return ['success' => false, 'error' => "Instagram media container failed with status: {$code}"];
+                    }
+                    sleep(5);
+                }
+            }
 
-            if ($publishRes->failed()) {
+            // Step 2: Publish media container
+            $publishRes = $this->httpClient()->withToken($token)
+                ->post("https://graph.facebook.com/v21.0/{$account->account_id}/media_publish", [
+                    'creation_id' => $creationId,
+                ]);
+
+            if ($publishRes->failed() || empty($publishRes->json()['id'])) {
                 $errMsg = $publishRes->json()['error']['message'] ?? $publishRes->body();
                 return [
                     'success' => false,
