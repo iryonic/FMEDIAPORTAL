@@ -99,7 +99,15 @@
                            class="form-input font-mono text-[12px]">
                 </div>
 
-                <div class="pt-2 flex justify-end border-t border-[#E4E4E7]">
+                <div class="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E4E7]">
+                    @if($isConfigured)
+                        <a href="{{ route('social.connect', $p->slug) }}" class="btn-base btn-secondary btn-sm w-full sm:w-auto">
+                            <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                            <span>Authorize {{ $p->name }} account</span>
+                        </a>
+                    @else
+                        <span class="text-[12px] text-[#71717A]">Save keys to enable OAuth login</span>
+                    @endif
                     <button type="submit" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">
                         Save {{ $p->name }} credentials
                     </button>

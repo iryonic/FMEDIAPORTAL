@@ -18,6 +18,40 @@
         </x-slot:actions>
     </x-ui.page-header>
 
+    @can('connect', App\Models\SocialAccount::class)
+    <!-- Quick OAuth Connect Strip -->
+    <div class="hub-card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+                <h2 class="text-[14px] font-semibold text-[#111114]">Connect or switch a live social account</h2>
+                <p class="text-[12px] text-[#52525B]">Authorize your official pages via OAuth 2.0 to replace any seeded demo placeholder tokens.</p>
+            </div>
+            <a href="{{ route('settings.integrations') }}" class="text-[12px] font-semibold text-[#111114] underline underline-offset-4 shrink-0">
+                Manage App Keys
+            </a>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+            @foreach($availablePlatforms ?? [] as $slug => $p)
+                @if(!empty($p['is_configured']))
+                    <a href="{{ route('social.connect', $slug) }}"
+                       class="btn-base btn-secondary btn-sm">
+                        <i data-lucide="link-2" class="w-3.5 h-3.5"></i>
+                        <span>Connect {{ $p['name'] }}</span>
+                    </a>
+                @else
+                    <a href="{{ route('settings.integrations') }}"
+                       class="btn-base btn-ghost btn-sm text-[#71717A]"
+                       title="Configure {{ $p['name'] }} Client ID & Secret first">
+                        <i data-lucide="key" class="w-3.5 h-3.5"></i>
+                        <span>Setup {{ $p['name'] }}</span>
+                    </a>
+                @endif
+            @endforeach
+        </div>
+    </div>
+    @endcan
+
     @if($accounts->isEmpty())
         <x-ui.empty-state
             icon="link-2"
@@ -29,22 +63,27 @@
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
             @foreach($accounts as $acc)
             @php
+                $isDemo = $acc->isDemoPlaceholder();
                 $pColor = match($acc->platform_slug) {
                     'instagram' => '#C13584',
                     'facebook' => '#1877F2',
                     'linkedin' => '#0A66C2',
                     'youtube' => '#E62117',
                     'threads' => '#101010',
-                    'whatsapp' => '#25D366',
+                    'whatsapp' => '#128C7E',
                     'pinterest' => '#BD081C',
                     default => '#111111',
                 };
             @endphp
-            <div class="hub-card hub-card-hover p-4 sm:p-5 flex flex-col justify-between gap-4">
+            <div class="hub-card hub-card-hover p-4 sm:p-5 flex flex-col justify-between gap-4 {{ $isDemo ? 'border-[#FDE68A]' : '' }}">
                 <div>
                     <div class="flex items-center justify-between gap-2 mb-3.5">
                         <x-ui.platform-badge :platform="$acc->platform_slug" />
-                        <x-ui.status-badge :status="$acc->connection_status" />
+                        @if($isDemo)
+                            <x-ui.status-badge status="warning" label="Demo placeholder" />
+                        @else
+                            <x-ui.status-badge :status="$acc->connection_status" />
+                        @endif
                     </div>
 
                     <div class="flex items-center gap-3 mb-3.5">
@@ -66,7 +105,11 @@
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[#52525B]">Token status</span>
                             <span class="font-medium text-[#111114] tabular-nums">
-                                {{ $acc->token_expires_at ? 'Expires ' . $acc->token_expires_at->diffForHumans() : 'Active / Long-lived' }}
+                                @if($isDemo)
+                                    Mock demo token
+                                @else
+                                    {{ $acc->token_expires_at ? 'Expires ' . $acc->token_expires_at->diffForHumans() : 'Active / Long-lived' }}
+                                @endif
                             </span>
                         </div>
                         @if($acc->metrics)
@@ -79,7 +122,12 @@
                         @endif
                     </div>
 
-                    @if($acc->error_message)
+                    @if($isDemo)
+                    <div class="p-2.5 rounded-[10px] bg-[#FFFBEB] border border-[#FDE68A] text-[12px] text-[#92400E] mt-3 font-medium flex items-start gap-2">
+                        <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0 mt-0.5"></i>
+                        <span>Seeded demo channel — click <strong>Authorize live</strong> to connect your real account before publishing.</span>
+                    </div>
+                    @elseif($acc->error_message)
                     <div class="p-2.5 rounded-[10px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] text-[#DC2626] mt-3 font-medium flex items-start gap-2">
                         <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 mt-0.5"></i>
                         <span>{{ $acc->error_message }}</span>
@@ -88,19 +136,25 @@
                 </div>
 
                 @can('manage', $acc)
-                <div class="pt-3 border-t border-[#E4E4E7] flex items-center justify-between gap-2">
-                    @if($acc->connection_status !== 'connected')
+                <div class="pt-3 border-t border-[#E4E4E7] flex flex-wrap items-center justify-between gap-2">
+                    @if($isDemo || $acc->connection_status !== 'connected')
                         <form action="{{ route('social.reauthorize', $acc) }}" method="POST" data-single-submit>
                             @csrf
                             <button type="submit" class="btn-base btn-primary btn-sm">
                                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-                                <span>Reconnect</span>
+                                <span>{{ $isDemo ? 'Authorize live' : 'Reconnect' }}</span>
                             </button>
                         </form>
                     @else
-                        <span class="text-[12px] text-[#15803D] font-medium inline-flex items-center gap-1.5">
-                            <i data-lucide="check" class="w-3.5 h-3.5"></i> Ready to publish
-                        </span>
+                        <div class="inline-flex items-center gap-2">
+                            <span class="text-[12px] text-[#15803D] font-medium inline-flex items-center gap-1">
+                                <i data-lucide="check" class="w-3.5 h-3.5"></i> Ready
+                            </span>
+                            <form action="{{ route('social.reauthorize', $acc) }}" method="POST" data-single-submit class="inline">
+                                @csrf
+                                <button type="submit" class="btn-base btn-secondary btn-sm">Switch</button>
+                            </form>
+                        </div>
                     @endif
 
                     <form action="{{ route('social.disconnect', $acc) }}" method="POST"

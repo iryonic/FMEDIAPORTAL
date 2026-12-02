@@ -492,4 +492,64 @@ class PublishingEngineTest extends TestCase
         $this->assertSame('published', $dueJob->fresh()->status);
         $this->assertSame('published', $content->fresh()->status);
     }
+
+    public function test_oauth_callback_replaces_seeded_demo_placeholder_and_migrates_pending_jobs(): void
+    {
+        $superAdmin = User::where('email', 'irfan.manzoor@fmmedia.in')->firstOrFail();
+
+        SystemSetting::set('oauth_facebook', [
+            'client_id' => '2070361113583927',
+            'client_secret' => 'meta_secret_real',
+            'redirect_uri' => 'https://fmmedianetwork.com/social/oauth/facebook/callback',
+        ], 'oauth', isEncrypted: true);
+
+        $demoFb = SocialAccount::where('platform_slug', 'facebook')->firstOrFail();
+        $this->assertTrue($demoFb->isDemoPlaceholder());
+
+        $content = Content::create([
+            'user_id' => $superAdmin->id,
+            'title' => 'Social hub',
+            'default_caption' => 'Waiting for real Page OAuth',
+            'target_platforms' => ['facebook'],
+            'status' => 'failed',
+        ]);
+
+        $failedJob = PublishingJob::create([
+            'content_id' => $content->id,
+            'social_account_id' => $demoFb->id,
+            'platform_slug' => 'facebook',
+            'status' => 'failed',
+            'attempts' => 1,
+            'max_attempts' => 3,
+            'error_message' => 'Facebook API Error: Invalid OAuth access token - Cannot parse access token',
+        ]);
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/oauth/access_token*' => Http::response(['access_token' => 'real_long_user_token'], 200),
+            'https://graph.facebook.com/v21.0/me/accounts*' => Http::response([
+                'data' => [[
+                    'id' => '99887766554433',
+                    'name' => 'FM Media Live Page',
+                    'access_token' => 'EAAGRealFacebookPageToken123',
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($superAdmin)
+            ->withSession(['oauth_state_facebook' => 'valid_fb_state_123'])
+            ->get('/social/oauth/facebook/callback?code=auth_code_xyz&state=valid_fb_state_123')
+            ->assertRedirect(route('social.accounts'));
+
+        $realFb = SocialAccount::where('account_id', '99887766554433')->firstOrFail();
+        $this->assertFalse($realFb->isDemoPlaceholder());
+        $this->assertSame('connected', $realFb->connection_status);
+
+        // Old demo row retired and failed job migrated cleanly onto the real connected Facebook Page
+        $this->assertSame('disconnected', $demoFb->fresh()->connection_status);
+        $migratedJob = $failedJob->fresh();
+        $this->assertSame($realFb->id, $migratedJob->social_account_id);
+        $this->assertSame('queued', $migratedJob->status);
+        $this->assertSame(0, $migratedJob->attempts);
+        $this->assertNull($migratedJob->error_message);
+    }
 }

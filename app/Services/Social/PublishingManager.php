@@ -46,6 +46,7 @@ class PublishingManager
 
             $accountsBySlug = SocialAccount::whereIn('platform_slug', $targets)
                 ->whereIn('connection_status', ['connected', 'expiring'])
+                ->orderByRaw('CASE WHEN connected_by IS NULL THEN 0 ELSE 1 END ASC')
                 ->orderBy('id')
                 ->get()
                 ->keyBy('platform_slug');
@@ -209,6 +210,24 @@ class PublishingManager
 
         try {
             $service = $this->accountManager->getPlatform($job->platform_slug);
+
+            if (!app()->runningUnitTests() && $account->isDemoPlaceholder()) {
+                $setupMsg = "Demo channel '{$account->account_name}' uses a seeded placeholder token. Open Social Accounts and click 'Authorize {$service->getPlatformName()}' to connect your live account.";
+
+                $account->update([
+                    'connection_status' => 'reauth_required',
+                    'error_message' => 'Seeded demo placeholder token — authorize live account via OAuth.',
+                ]);
+
+                $job->update([
+                    'status' => 'failed',
+                    'error_message' => $setupMsg,
+                    'locked_at' => null,
+                ]);
+                $this->syncContentOverallStatus($content);
+
+                return ['success' => false, 'error' => $setupMsg];
+            }
 
             // Attempt transparent inline refresh if token is expired or expiring within 5 minutes
             if ($account->token_expires_at && $account->token_expires_at->lte(now()->addMinutes(5))) {

@@ -99,6 +99,7 @@ class ContentStudioController extends Controller
         $campaigns = Campaign::where('status', 'active')->get();
         $connectedAccounts = SocialAccount::where('connection_status', 'connected')->get();
         $accountsByPlatform = SocialAccount::whereIn('connection_status', ['connected', 'expiring'])
+            ->orderByRaw('CASE WHEN connected_by IS NULL THEN 0 ELSE 1 END ASC')
             ->orderBy('id')
             ->get()
             ->keyBy('platform_slug');

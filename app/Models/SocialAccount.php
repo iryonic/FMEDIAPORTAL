@@ -95,5 +95,12 @@ class SocialAccount extends Model
     {
         return $this->connection_status === 'connected';
     }
+
+    public function isDemoPlaceholder(): bool
+    {
+        $token = $this->decrypted_token;
+
+        return $token === null || str_starts_with($token, 'mock_access_token_');
+    }
 }
 

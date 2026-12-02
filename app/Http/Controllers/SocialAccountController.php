@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Models\PublishingJob;
 use App\Models\SocialAccount;
 use App\Models\SocialPlatform;
 use App\Services\Social\SocialAccountManager;
@@ -125,6 +126,31 @@ class SocialAccountController extends Controller
                 $account->setRefreshTokenEncrypted($accountData['refresh_token']);
             }
             $account->save();
+
+            // Retire seeded placeholder accounts on the same platform and migrate their pending/failed jobs to the live account
+            $placeholderAccounts = SocialAccount::where('platform_slug', $canonicalSlug)
+                ->where('id', '!=', $account->id)
+                ->get()
+                ->filter(fn (SocialAccount $other) => $other->isDemoPlaceholder());
+
+            foreach ($placeholderAccounts as $placeholder) {
+                PublishingJob::where('social_account_id', $placeholder->id)
+                    ->whereIn('status', ['queued', 'scheduled', 'failed'])
+                    ->update([
+                        'social_account_id' => $account->id,
+                        'status' => \Illuminate\Support\Facades\DB::raw("CASE WHEN status = 'scheduled' THEN 'scheduled' ELSE 'queued' END"),
+                        'attempts' => 0,
+                        'error_message' => null,
+                        'locked_at' => null,
+                    ]);
+
+                $placeholder->update([
+                    'connection_status' => 'disconnected',
+                    'access_token' => null,
+                    'refresh_token' => null,
+                    'error_message' => null,
+                ]);
+            }
 
             ActivityLog::create([
                 'user_id' => auth()->id(),
