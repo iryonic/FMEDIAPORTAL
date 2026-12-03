@@ -551,5 +551,21 @@ class PublishingEngineTest extends TestCase
         $this->assertSame('queued', $migratedJob->status);
         $this->assertSame(0, $migratedJob->attempts);
         $this->assertNull($migratedJob->error_message);
+
+        // If Meta later rejects a token (error code 190), FacebookService flags reauth_required clearly
+        Http::fake([
+            'https://graph.facebook.com/v21.0/99887766554433/feed' => Http::response([
+                'error' => [
+                    'message' => 'Invalid OAuth access token - Cannot parse access token',
+                    'type' => 'OAuthException',
+                    'code' => 190,
+                ],
+            ], 400),
+        ]);
+
+        $failRes = app(FacebookService::class)->publish($realFb, $content, $migratedJob);
+        $this->assertFalse($failRes['success']);
+        $this->assertStringContainsString('Re-authorize your Facebook Page in Social Accounts', $failRes['error']);
+        $this->assertSame('reauth_required', $realFb->fresh()->connection_status);
     }
 }

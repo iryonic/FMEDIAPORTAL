@@ -59,16 +59,21 @@ class FacebookService extends BasePlatformService
         }
 
         $tokenData = $response->json();
-        $shortUserToken = $tokenData['access_token'];
+        $shortUserToken = trim((string) ($tokenData['access_token'] ?? ''));
+        if ($shortUserToken === '') {
+            throw new \RuntimeException('Facebook did not return a valid OAuth access token.');
+        }
 
         // Exchange short-lived user token for 60-day long-lived user token before fetching long-lived Page tokens
         $exchangeRes = $this->httpClient()->get('https://graph.facebook.com/v21.0/oauth/access_token', [
             'grant_type' => 'fb_exchange_token',
-            'client_id' => $creds['client_id'],
-            'client_secret' => $creds['client_secret'],
+            'client_id' => trim((string) $creds['client_id']),
+            'client_secret' => trim((string) $creds['client_secret']),
             'fb_exchange_token' => $shortUserToken,
         ]);
-        $userToken = $exchangeRes->successful() ? ($exchangeRes->json()['access_token'] ?? $shortUserToken) : $shortUserToken;
+        $userToken = $exchangeRes->successful() && !empty($exchangeRes->json()['access_token'])
+            ? trim((string) $exchangeRes->json()['access_token'])
+            : $shortUserToken;
 
         // Get Page tokens
         $pagesRes = $this->httpClient()->withToken($userToken)->get('https://graph.facebook.com/v21.0/me/accounts', [
@@ -76,10 +81,13 @@ class FacebookService extends BasePlatformService
         ]);
 
         if ($pagesRes->failed() || empty($pagesRes->json()['data'])) {
-            throw new \RuntimeException('No manageable Facebook Pages found for this user account.');
+            throw new \RuntimeException('No manageable Facebook Pages found for this user account. Ensure your Facebook profile has Full Control on at least one Page.');
         }
 
-        $firstPage = $pagesRes->json()['data'][0];
+        $firstPage = collect($pagesRes->json()['data'])->first(fn ($page) => !empty($page['access_token']));
+        if (!$firstPage) {
+            throw new \RuntimeException('Facebook returned your Page(s) without a publishing access token. Grant "pages_manage_posts" and Page Admin/Full Control during OAuth.');
+        }
 
         return [
             'account_id' => $firstPage['id'],
@@ -167,9 +175,21 @@ class FacebookService extends BasePlatformService
             }
 
             if ($res->failed()) {
+                $errJson = $res->json()['error'] ?? [];
+                $errMsg = (string) ($errJson['message'] ?? $res->body());
+                $errCode = (int) ($errJson['code'] ?? 0);
+
+                if ($errCode === 190 || str_contains(strtolower($errMsg), 'oauth access token')) {
+                    $account->update([
+                        'connection_status' => 'reauth_required',
+                        'error_message' => "Meta rejected token: {$errMsg}. Re-authorize via Social Accounts.",
+                    ]);
+                    $errMsg .= ' — Re-authorize your Facebook Page in Social Accounts → Authorize / Connect Facebook.';
+                }
+
                 return [
                     'success' => false,
-                    'error' => 'Facebook API Error: ' . ($res->json()['error']['message'] ?? $res->body()),
+                    'error' => 'Facebook API Error: ' . $errMsg,
                 ];
             }
 

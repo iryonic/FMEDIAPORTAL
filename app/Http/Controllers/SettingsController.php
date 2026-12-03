@@ -316,14 +316,16 @@ class SettingsController extends Controller
         if ($request->boolean('clear_client_secret')) {
             $secret = null;
         } elseif (!empty($validated['client_secret'])) {
-            $secret = $validated['client_secret'];
+            $secret = trim((string) $validated['client_secret']);
         }
 
         $payload = [
-            'client_id' => $validated['client_id'] ?? null,
-            'client_secret' => $secret,
-            'redirect_uri' => $validated['redirect_uri'] ?? url("/social/oauth/{$platform}/callback"),
-            'app_id' => $validated['app_id'] ?? null,
+            'client_id' => isset($validated['client_id']) ? trim((string) $validated['client_id']) : null,
+            'client_secret' => is_string($secret) ? trim($secret) : $secret,
+            'redirect_uri' => !empty($validated['redirect_uri'])
+                ? trim((string) $validated['redirect_uri'])
+                : url("/social/oauth/{$platform}/callback"),
+            'app_id' => isset($validated['app_id']) ? trim((string) $validated['app_id']) : null,
         ];
 
         SystemSetting::set('oauth_' . $platform, $payload, 'integrations', isEncrypted: true);
