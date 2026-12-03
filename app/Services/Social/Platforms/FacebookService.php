@@ -31,7 +31,6 @@ class FacebookService extends BasePlatformService
             'pages_manage_posts',
             'pages_read_engagement',
             'pages_show_list',
-            'read_insights',
         ]);
 
         return 'https://www.facebook.com/v21.0/dialog/oauth?' . http_build_query([

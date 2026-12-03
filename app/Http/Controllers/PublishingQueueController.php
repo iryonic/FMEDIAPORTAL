@@ -431,6 +431,18 @@ class PublishingQueueController extends Controller
             }
         }
 
+        $isAuthIssue = (bool) ($job->socialAccount?->isDemoPlaceholder())
+            || str_contains(strtolower((string) $job->error_message), 'placeholder token')
+            || str_contains(strtolower((string) $job->error_message), 'oauth')
+            || str_contains(strtolower((string) $job->error_message), 're-authorize');
+
+        $connectUrl = null;
+        if ($isAuthIssue) {
+            $connectUrl = $user->hasRole('Super Admin')
+                ? route('social.connect', $job->platform_slug)
+                : ($user->hasRole('Admin') ? route('social.accounts') : null);
+        }
+
         return [
             'id' => $job->id,
             'title' => $job->content?->title ?? 'Untitled post',
@@ -449,6 +461,9 @@ class PublishingQueueController extends Controller
             'scheduled_label' => $scheduledLabel,
             'published_label' => $publishedLabel,
             'error_message' => $job->error_message,
+            'is_auth_error' => $isAuthIssue,
+            'connect_url' => $connectUrl,
+            'connect_label' => $user->hasRole('Super Admin') ? "Authorize {$platformLabel}" : 'Open Social Accounts',
             'external_post_url' => $safeExternalUrl,
             'progress_percent' => $progressPercent,
             'stage_label' => $stageLabel,

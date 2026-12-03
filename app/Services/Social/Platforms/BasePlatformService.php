@@ -33,7 +33,7 @@ abstract class BasePlatformService implements SocialPlatformInterface
         // First check database encrypted settings (only when complete with secret)
         $dbCreds = SystemSetting::get('oauth_' . $this->getPlatformSlug(), []);
         if (is_array($dbCreds) && !empty($dbCreds['client_id']) && !empty($dbCreds['client_secret'])) {
-            return $dbCreds;
+            return $this->trimCredentials($dbCreds);
         }
 
         // Then check platform model credentials
@@ -41,16 +41,27 @@ abstract class BasePlatformService implements SocialPlatformInterface
         if ($platformModel && !empty($platformModel->decrypted_credentials)) {
             $mCreds = $platformModel->decrypted_credentials;
             if (!empty($mCreds['client_id']) && !empty($mCreds['client_secret'])) {
-                return $mCreds;
+                return $this->trimCredentials($mCreds);
             }
         }
 
         // Finally fallback to config/services.php or env
-        return [
+        return $this->trimCredentials([
             'client_id' => config("services.{$this->getPlatformSlug()}.client_id") ?? env(strtoupper($this->getPlatformSlug()) . '_CLIENT_ID'),
             'client_secret' => config("services.{$this->getPlatformSlug()}.client_secret") ?? env(strtoupper($this->getPlatformSlug()) . '_CLIENT_SECRET'),
             'redirect_uri' => config("services.{$this->getPlatformSlug()}.redirect_uri") ?? url("/social/oauth/{$this->getPlatformSlug()}/callback"),
-        ];
+        ]);
+    }
+
+    private function trimCredentials(array $creds): array
+    {
+        foreach (['client_id', 'client_secret', 'redirect_uri', 'app_id'] as $key) {
+            if (isset($creds[$key]) && is_string($creds[$key])) {
+                $creds[$key] = trim($creds[$key]);
+            }
+        }
+
+        return $creds;
     }
 
     public function isConfigured(): bool

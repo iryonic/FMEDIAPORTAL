@@ -164,9 +164,19 @@
                                         <p class="text-[11.5px] text-[#52525B] leading-snug" x-text="effectiveStageLabel(job)"></p>
 
                                         <template x-if="job.error_message && job.status !== 'published'">
-                                            <div class="mt-1 p-2 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#B91C1C] break-words">
-                                                <span class="font-semibold">Diagnostic:</span>
-                                                <span x-text="job.error_message"></span>
+                                            <div class="mt-1 p-2 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#B91C1C] break-words space-y-1.5">
+                                                <div>
+                                                    <span class="font-semibold">Diagnostic:</span>
+                                                    <span x-text="job.error_message"></span>
+                                                </div>
+                                                <template x-if="job.connect_url">
+                                                    <div>
+                                                        <a :href="job.connect_url" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[#111114] text-[#FFD426] font-semibold hover:opacity-90 transition-opacity">
+                                                            <span x-text="job.connect_label"></span>
+                                                            <span>&rarr;</span>
+                                                        </a>
+                                                    </div>
+                                                </template>
                                             </div>
                                         </template>
                                     </div>
@@ -253,7 +263,15 @@
                                  :style="'width: ' + effectiveProgress(job) + '%'"></div>
                         </div>
                         <template x-if="job.error_message && job.status !== 'published'">
-                            <p class="text-[11px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-[8px] p-2" x-text="job.error_message"></p>
+                            <div class="text-[11px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-[8px] p-2 space-y-1.5">
+                                <p x-text="job.error_message"></p>
+                                <template x-if="job.connect_url">
+                                    <a :href="job.connect_url" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[#111114] text-[#FFD426] font-semibold">
+                                        <span x-text="job.connect_label"></span>
+                                        <span>&rarr;</span>
+                                    </a>
+                                </template>
+                            </div>
                         </template>
                     </div>
 

@@ -47,6 +47,13 @@
                 </div>
 
                 <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+                    @if(auth()->user()->hasRole('Super Admin') && ($job->socialAccount?->isDemoPlaceholder() || str_contains(strtolower((string) $job->error_message), 'oauth') || str_contains(strtolower((string) $job->error_message), 'placeholder')))
+                        <a href="{{ route('social.connect', $job->platform_slug) }}" class="btn-base btn-secondary btn-mobile-touch w-full sm:w-auto">
+                            <i data-lucide="link-2" class="w-4 h-4"></i>
+                            <span>Authorize {{ ucfirst($job->platform_slug) }}</span>
+                        </a>
+                    @endif
+
                     <form action="{{ route('publishing.retry', $job) }}" method="POST" data-single-submit>
                         @csrf
                         <button type="submit" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">
