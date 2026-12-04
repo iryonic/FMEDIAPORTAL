@@ -162,7 +162,12 @@ class BlogPost extends Model
 
     public function getTableOfContentsAttribute(): array
     {
-        $html = $this->rendered_body;
+        return static::extractTableOfContents($this->rendered_body);
+    }
+
+    public static function extractTableOfContents(?string $html): array
+    {
+        $html = trim((string) $html);
         if ($html === '') {
             return [];
         }
@@ -231,7 +236,7 @@ class BlogPost extends Model
         }
 
         $blockedTags = ['script', 'style', 'iframe', 'object', 'embed', 'applet', 'form', 'input', 'button', 'textarea', 'select', 'svg', 'math', 'link', 'meta', 'base', 'template'];
-        $allowedTags = ['p', 'br', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u', 's', 'blockquote', 'ul', 'ol', 'li', 'a', 'figure', 'figcaption', 'img', 'video', 'hr', 'code', 'pre', 'div', 'span'];
+        $allowedTags = ['p', 'br', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u', 's', 'blockquote', 'ul', 'ol', 'li', 'a', 'figure', 'figcaption', 'img', 'video', 'hr', 'code', 'pre', 'div', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td'];
         $allowedAttrs = ['href', 'target', 'rel', 'src', 'alt', 'title', 'class', 'controls', 'playsinline', 'muted', 'loop', 'poster'];
         $headingIndex = 1;
         $usedIds = [];

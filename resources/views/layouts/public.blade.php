@@ -152,9 +152,15 @@
                         </ul>
                     </div>
                     <div class="space-y-2.5">
-                        <p class="font-display text-[16px] tracking-wider text-[#F5F500] uppercase">Connect</p>
+                        <p class="font-display text-[16px] tracking-wider text-[#F5F500] uppercase">Connect &amp; Legal</p>
                         <ul class="space-y-2 text-white/80">
                             <li><a href="mailto:{{ $siteEmail }}" class="hover:text-[#F5F500] transition-colors break-all">{{ $siteEmail }}</a></li>
+                            @if(($site['legal_privacy_enabled'] ?? '1') === '1')
+                                <li><a href="{{ route('public.privacy') }}" class="hover:text-[#F5F500] transition-colors">{{ $site['legal_privacy_title'] ?? 'Privacy Policy' }}</a></li>
+                            @endif
+                            @if(($site['legal_terms_enabled'] ?? '1') === '1')
+                                <li><a href="{{ route('public.terms') }}" class="hover:text-[#F5F500] transition-colors">{{ $site['legal_terms_title'] ?? 'Terms & Conditions' }}</a></li>
+                            @endif
                             @auth
                                 <li><a href="{{ route('dashboard') }}" class="text-[#F5F500] hover:underline">Open Studio Desk</a></li>
                             @else
@@ -174,7 +180,15 @@
 
             <div class="pt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12px] text-white/50">
                 <span>&copy; {{ date('Y') }} {{ $siteCompany }}. {{ $site['site_footer_copyright'] }}</span>
-                <span>{{ $siteName }}</span>
+                <div class="flex flex-wrap items-center gap-4">
+                    @if(($site['legal_privacy_enabled'] ?? '1') === '1')
+                        <a href="{{ route('public.privacy') }}" class="hover:text-[#F5F500] transition-colors">Privacy Policy</a>
+                    @endif
+                    @if(($site['legal_terms_enabled'] ?? '1') === '1')
+                        <a href="{{ route('public.terms') }}" class="hover:text-[#F5F500] transition-colors">Terms &amp; Conditions</a>
+                    @endif
+                    <span>{{ $siteName }}</span>
+                </div>
             </div>
         </div>
     </footer>

@@ -25,6 +25,10 @@ Route::get('/blog', [PublicSiteController::class, 'blogIndex'])->name('public.bl
 Route::get('/blog/{slug}', [PublicSiteController::class, 'blogShow'])->name('public.blog.show');
 Route::get('/blogs', [PublicSiteController::class, 'blogIndex'])->name('public.blogs.index');
 Route::get('/blogs/{slug}', [PublicSiteController::class, 'blogShow'])->name('public.blogs.show');
+Route::get('/privacy-policy', [PublicSiteController::class, 'privacy'])->name('public.privacy');
+Route::redirect('/privacy', '/privacy-policy', 301);
+Route::get('/terms-and-conditions', [PublicSiteController::class, 'terms'])->name('public.terms');
+Route::redirect('/terms', '/terms-and-conditions', 301);
 
 // Guest Authentication Routes
 Route::middleware('guest')->group(function () {
@@ -161,6 +165,10 @@ Route::middleware(['auth', 'active'])->group(function () {
             Route::patch('/blogs/{blog}/quick', [ShowcaseManagementController::class, 'quickToggleBlog'])->name('blogs.quick');
             Route::get('/site', [ShowcaseManagementController::class, 'siteEdit'])->name('site.edit');
             Route::put('/site', [ShowcaseManagementController::class, 'siteUpdate'])->name('site.update');
+            Route::get('/legal', [ShowcaseManagementController::class, 'legalEdit'])->name('legal.edit');
+            Route::put('/legal', [ShowcaseManagementController::class, 'legalUpdate'])->name('legal.update');
+            Route::post('/legal/preview', [ShowcaseManagementController::class, 'legalPreview'])->name('legal.preview');
+            Route::post('/legal/reset/{type}', [ShowcaseManagementController::class, 'legalReset'])->name('legal.reset');
         });
     });
 

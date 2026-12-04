@@ -1256,4 +1256,163 @@ class ShowcaseManagementController extends Controller
             ->route('manage.site.edit', ['tab' => $request->input('active_tab', 'hero')])
             ->with('success', 'Website content updated and published live.');
     }
+
+    // -------------------------------------------------------------------------
+    // Legal & Policy Pages CMS (/manage/legal)
+    // -------------------------------------------------------------------------
+
+    public function legalEdit(): View
+    {
+        if (!$this->canPublishOrFeature()) {
+            abort(403, 'Only Admins or Super Admins can edit legal pages.');
+        }
+
+        $site = SiteContentManager::all();
+        $privacyDoc = SiteContentManager::buildLegalDocument('privacy', $site);
+        $termsDoc = SiteContentManager::buildLegalDocument('terms', $site);
+
+        return view('manage.legal', compact('site', 'privacyDoc', 'termsDoc'));
+    }
+
+    public function legalUpdate(Request $request): RedirectResponse
+    {
+        if (!$this->canPublishOrFeature()) {
+            abort(403, 'Only Admins or Super Admins can edit legal pages.');
+        }
+
+        $validated = $request->validate([
+            'legal_entity_name' => ['required', 'string', 'max:180'],
+            'legal_domain' => ['required', 'url:http,https', 'max:255'],
+            'legal_contact_email' => ['required', 'email', 'max:180'],
+            'legal_dpo_name' => ['required', 'string', 'max:180'],
+            'legal_jurisdiction' => ['required', 'string', 'max:180'],
+
+            'legal_privacy_enabled' => ['nullable', 'boolean'],
+            'legal_privacy_title' => ['required', 'string', 'max:120'],
+            'legal_privacy_subtitle' => ['required', 'string', 'max:500'],
+            'legal_privacy_badge' => ['nullable', 'string', 'max:160'],
+            'legal_privacy_effective_date' => ['required', 'string', 'max:80'],
+            'legal_privacy_version' => ['required', 'string', 'max:40'],
+            'legal_privacy_body' => ['required', 'string', 'max:120000'],
+
+            'legal_terms_enabled' => ['nullable', 'boolean'],
+            'legal_terms_title' => ['required', 'string', 'max:120'],
+            'legal_terms_subtitle' => ['required', 'string', 'max:500'],
+            'legal_terms_badge' => ['nullable', 'string', 'max:160'],
+            'legal_terms_effective_date' => ['required', 'string', 'max:80'],
+            'legal_terms_version' => ['required', 'string', 'max:40'],
+            'legal_terms_body' => ['required', 'string', 'max:120000'],
+        ]);
+
+        $safeDomain = SiteContentManager::sanitizeSafeUrl($validated['legal_domain'], allowFragment: false)
+            ?? 'https://fmmedianetwork.com';
+
+        $scalarLegalKeys = [
+            'legal_entity_name' => trim($validated['legal_entity_name']),
+            'legal_domain' => rtrim($safeDomain, '/'),
+            'legal_contact_email' => trim($validated['legal_contact_email']),
+            'legal_dpo_name' => trim($validated['legal_dpo_name']),
+            'legal_jurisdiction' => trim($validated['legal_jurisdiction']),
+
+            'legal_privacy_enabled' => $request->boolean('legal_privacy_enabled') ? '1' : '0',
+            'legal_privacy_title' => trim($validated['legal_privacy_title']),
+            'legal_privacy_subtitle' => trim($validated['legal_privacy_subtitle']),
+            'legal_privacy_badge' => trim((string) ($validated['legal_privacy_badge'] ?? '')),
+            'legal_privacy_effective_date' => trim($validated['legal_privacy_effective_date']),
+            'legal_privacy_version' => trim($validated['legal_privacy_version']),
+            'legal_privacy_body' => BlogPost::sanitizeRichBody($validated['legal_privacy_body']),
+
+            'legal_terms_enabled' => $request->boolean('legal_terms_enabled') ? '1' : '0',
+            'legal_terms_title' => trim($validated['legal_terms_title']),
+            'legal_terms_subtitle' => trim($validated['legal_terms_subtitle']),
+            'legal_terms_badge' => trim((string) ($validated['legal_terms_badge'] ?? '')),
+            'legal_terms_effective_date' => trim($validated['legal_terms_effective_date']),
+            'legal_terms_version' => trim($validated['legal_terms_version']),
+            'legal_terms_body' => BlogPost::sanitizeRichBody($validated['legal_terms_body']),
+        ];
+
+        foreach ($scalarLegalKeys as $key => $val) {
+            SiteContentManager::set($key, $val, 'public_site');
+        }
+
+        ActivityLog::log(
+            'legal_pages_updated',
+            'Updated Privacy Policy and Terms & Conditions via Admin Legal CMS.'
+        );
+
+        return redirect()
+            ->route('manage.legal.edit', ['tab' => $request->input('active_tab', 'privacy')])
+            ->with('success', 'Privacy Policy and Terms & Conditions saved and published live.');
+    }
+
+    public function legalPreview(Request $request)
+    {
+        if (!$this->canPublishOrFeature()) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'body' => ['nullable', 'string', 'max:120000'],
+            'entity_name' => ['nullable', 'string', 'max:180'],
+            'domain' => ['nullable', 'string', 'max:255'],
+            'email' => ['nullable', 'string', 'max:180'],
+            'dpo_name' => ['nullable', 'string', 'max:180'],
+            'jurisdiction' => ['nullable', 'string', 'max:180'],
+        ]);
+
+        $site = SiteContentManager::all();
+        if (!empty($validated['entity_name'])) {
+            $site['legal_entity_name'] = trim($validated['entity_name']);
+        }
+        if (!empty($validated['domain'])) {
+            $site['legal_domain'] = trim($validated['domain']);
+        }
+        if (!empty($validated['email'])) {
+            $site['legal_contact_email'] = trim($validated['email']);
+        }
+        if (!empty($validated['dpo_name'])) {
+            $site['legal_dpo_name'] = trim($validated['dpo_name']);
+        }
+        if (!empty($validated['jurisdiction'])) {
+            $site['legal_jurisdiction'] = trim($validated['jurisdiction']);
+        }
+
+        $site['legal_privacy_body'] = (string) ($validated['body'] ?? '');
+        $doc = SiteContentManager::buildLegalDocument('privacy', $site);
+
+        return response()->json([
+            'success' => true,
+            'html' => $doc['html'],
+            'headings' => $doc['headings'],
+            'reading_minutes' => $doc['reading_minutes'],
+        ]);
+    }
+
+    public function legalReset(string $type): RedirectResponse
+    {
+        if (!$this->canPublishOrFeature()) {
+            abort(403, 'Only Admins or Super Admins can reset legal templates.');
+        }
+
+        if (!in_array($type, ['privacy', 'terms'], true)) {
+            abort(404);
+        }
+
+        $defaults = SiteContentManager::defaults();
+        $prefix = $type === 'terms' ? 'legal_terms_' : 'legal_privacy_';
+
+        foreach (['enabled', 'title', 'subtitle', 'badge', 'effective_date', 'version', 'body'] as $field) {
+            $key = $prefix . $field;
+            SiteContentManager::set($key, $defaults[$key], 'public_site');
+        }
+
+        ActivityLog::log(
+            'legal_template_reset',
+            'Restored the ' . ($type === 'terms' ? 'Terms & Conditions' : 'Privacy Policy') . ' page to the industry default template.'
+        );
+
+        return redirect()
+            ->route('manage.legal.edit', ['tab' => $type])
+            ->with('success', ($type === 'terms' ? 'Terms & Conditions' : 'Privacy Policy') . ' restored to the industry template.');
+    }
 }

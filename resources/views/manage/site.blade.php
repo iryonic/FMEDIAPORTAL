@@ -810,6 +810,17 @@
                         <input type="text" name="site_journal_title_accent" value="{{ old('site_journal_title_accent', $site['site_journal_title_accent']) }}" class="form-input uppercase" required>
                     </div>
                 </div>
+
+                <div class="p-4 rounded-[12px] bg-[#F4F4F5] border border-[#E4E4E7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <p class="text-[13px] font-semibold text-[#111114]">Privacy Policy &amp; Terms &amp; Conditions</p>
+                        <p class="text-[12px] text-[#52525B]">Edit legal entity details, compliance text, effective dates, versions, and visibility in the dedicated Legal CMS.</p>
+                    </div>
+                    <a href="{{ route('manage.legal.edit') }}" class="btn-base btn-dark btn-sm shrink-0">
+                        <i data-lucide="scale" class="w-3.5 h-3.5"></i>
+                        <span>Manage Legal &amp; Policies</span>
+                    </a>
+                </div>
             </div>
 
             <div class="flex items-center justify-end gap-3 pt-2">

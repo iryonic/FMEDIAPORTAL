@@ -256,4 +256,29 @@ class PublicSiteController extends Controller
 
         return view('public.blog.show', compact('site', 'post', 'relatedPosts', 'galleryAssets', 'isPreview'));
     }
+
+    public function privacy(): View
+    {
+        return $this->renderLegalPage('privacy');
+    }
+
+    public function terms(): View
+    {
+        return $this->renderLegalPage('terms');
+    }
+
+    private function renderLegalPage(string $type): View
+    {
+        $site = SiteContentManager::all();
+        $doc = SiteContentManager::buildLegalDocument($type, $site);
+
+        if (!$doc['enabled']) {
+            abort(404);
+        }
+
+        $otherType = $type === 'terms' ? 'privacy' : 'terms';
+        $otherDoc = SiteContentManager::buildLegalDocument($otherType, $site);
+
+        return view('public.legal', compact('site', 'doc', 'otherDoc'));
+    }
 }

@@ -62,6 +62,7 @@ class ViewRenderingTest extends TestCase
             '/manage/blogs',
             '/manage/blogs/create',
             '/manage/site',
+            '/manage/legal',
             '/settings/account',
             '/settings/general',
             '/settings/integrations',

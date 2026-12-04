@@ -274,6 +274,17 @@
                         <i data-lucide="layout-template" class="w-[18px] h-[18px] shrink-0 {{ $isManageSite ? 'text-[#FFD426]' : '' }}"></i>
                         <span class="app-sidebar-expanded-only truncate">Site Content</span>
                     </a>
+
+                    @php $isManageLegal = request()->routeIs('manage.legal.*'); @endphp
+                    <a href="{{ route('manage.legal.edit') }}"
+                       title="Legal & Policies CMS"
+                       aria-label="Legal & Policies CMS"
+                       aria-current="{{ $isManageLegal ? 'page' : 'false' }}"
+                       class="app-sidebar-link relative flex items-center gap-3 min-h-[40px] px-3 rounded-[8px] text-[14px] font-medium transition-colors duration-[150ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD426] {{ $isManageLegal ? 'bg-[#1F1F24] text-white font-semibold' : 'text-white/75 hover:bg-[#1F1F24]/75 hover:text-white' }}">
+                        @if($isManageLegal)<span class="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#FFD426]" aria-hidden="true"></span>@endif
+                        <i data-lucide="scale" class="w-[18px] h-[18px] shrink-0 {{ $isManageLegal ? 'text-[#FFD426]' : '' }}"></i>
+                        <span class="app-sidebar-expanded-only truncate">Legal &amp; Policies</span>
+                    </a>
                     @endif
 
                     @php $isManagePortfolio = request()->routeIs('manage.portfolio.*'); @endphp
@@ -530,6 +541,9 @@
                     @if($user->hasAnyRole(['Super Admin', 'Admin']))
                     <a href="{{ route('manage.site.edit') }}" class="flex items-center gap-3 min-h-[44px] px-3 rounded-[8px] {{ request()->routeIs('manage.site.*') ? 'bg-[#1F1F24] text-[#FFD426] font-semibold' : 'text-white/80 hover:bg-[#1F1F24]/75 hover:text-white' }}">
                         <i data-lucide="layout-template" class="w-[18px] h-[18px]"></i><span>Site Content</span>
+                    </a>
+                    <a href="{{ route('manage.legal.edit') }}" class="flex items-center gap-3 min-h-[44px] px-3 rounded-[8px] {{ request()->routeIs('manage.legal.*') ? 'bg-[#1F1F24] text-[#FFD426] font-semibold' : 'text-white/80 hover:bg-[#1F1F24]/75 hover:text-white' }}">
+                        <i data-lucide="scale" class="w-[18px] h-[18px]"></i><span>Legal &amp; Policies</span>
                     </a>
                     @endif
                     <a href="{{ route('manage.portfolio.index') }}" class="flex items-center gap-3 min-h-[44px] px-3 rounded-[8px] {{ request()->routeIs('manage.portfolio.*') ? 'bg-[#1F1F24] text-[#FFD426] font-semibold' : 'text-white/80 hover:bg-[#1F1F24]/75 hover:text-white' }}">

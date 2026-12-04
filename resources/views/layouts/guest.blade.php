@@ -60,9 +60,17 @@
         <p class="text-center text-[12px] text-[#71717A] mt-6">
             Internal company platform &bull; Authorised personnel only
         </p>
-        <p class="text-center mt-2.5">
-            <a href="{{ route('public.home') }}" class="text-[12px] font-medium text-[#111114] underline decoration-[#FFD426] decoration-2 underline-offset-4 hover:text-[#52525B]">
+        <p class="text-center mt-2.5 flex flex-wrap items-center justify-center gap-3 text-[12px]">
+            <a href="{{ route('public.home') }}" class="font-medium text-[#111114] underline decoration-[#FFD426] decoration-2 underline-offset-4 hover:text-[#52525B]">
                 Return to public company site
+            </a>
+            <span class="text-[#D4D4D8]">&bull;</span>
+            <a href="{{ route('public.privacy') }}" class="text-[#52525B] hover:text-[#111114] underline-offset-4 hover:underline">
+                Privacy Policy
+            </a>
+            <span class="text-[#D4D4D8]">&bull;</span>
+            <a href="{{ route('public.terms') }}" class="text-[#52525B] hover:text-[#111114] underline-offset-4 hover:underline">
+                Terms &amp; Conditions
             </a>
         </p>
     </div>
