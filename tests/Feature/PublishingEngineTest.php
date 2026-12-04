@@ -21,6 +21,7 @@ use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class PublishingEngineTest extends TestCase
@@ -567,5 +568,52 @@ class PublishingEngineTest extends TestCase
         $this->assertFalse($failRes['success']);
         $this->assertStringContainsString('Re-authorize your Facebook Page in Social Accounts', $failRes['error']);
         $this->assertSame('reauth_required', $realFb->fresh()->connection_status);
+    }
+
+    public function test_oauth_callback_persists_long_signed_cdn_avatar_urls_in_text_column(): void
+    {
+        $superAdmin = User::where('email', 'irfan.manzoor@fmmedia.in')->firstOrFail();
+
+        $this->assertSame('text', Schema::getColumnType('social_accounts', 'account_avatar'));
+
+        SystemSetting::set('oauth_facebook', [
+            'client_id' => '2222784738269490',
+            'client_secret' => 'meta_secret_test',
+            'redirect_uri' => 'https://fmmedianetwork.com/social/oauth/facebook/callback',
+        ], 'integrations', isEncrypted: true);
+
+        $longAvatarUrl = 'https://scontent-bom2-2.xx.fbcdn.net/v/t39.30808-1/257102953_107642041737153_3550185008477166875_n.jpg?'
+            . 'stp=cp0_dst-jpg_s50x50_tt6&_nc_cat=110&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=f907e8'
+            . '&_nc_ohc=rD7IDP592TUQ7kNvwFAwhM8&_nc_oc=' . str_repeat('AbCdEf1234567890', 12)
+            . '&_nc_zt=24&_nc_ht=scontent-bom2-2.xx&edm=AGaHXAAEAAAA&_nc_gid=E6m6gNKl10WeM0a5FT6HQg'
+            . '&_nc_tpa=Q5bMBQJ8f6AGiBb8yevJOra_liYUw9aRTj_nmRF5yX9GolgeDW2lLnt7lMxNqkLdhlWRZJ-cD0LoRaPDMw'
+            . '&oh=00_AQXetzv8RE5OSg3W3G0tTWpBRVJMnOUC3BhFdvqnin8img&oe=6B188310';
+
+        $this->assertGreaterThan(500, strlen($longAvatarUrl));
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/oauth/access_token*' => Http::response(['access_token' => 'user_long_lived_token'], 200),
+            'https://graph.facebook.com/v21.0/me/accounts*' => Http::response([
+                'data' => [[
+                    'id' => '107641868403837',
+                    'name' => 'Hackmaniac',
+                    'access_token' => 'EAAGPageTokenLongAvatarTest',
+                    'picture' => [
+                        'data' => [
+                            'url' => $longAvatarUrl,
+                        ],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($superAdmin)
+            ->withSession(['oauth_state_facebook' => 'valid_long_avatar_state'])
+            ->get('/social/oauth/facebook/callback?code=auth_code_long&state=valid_long_avatar_state')
+            ->assertRedirect(route('social.accounts'));
+
+        $connected = SocialAccount::where('account_id', '107641868403837')->firstOrFail();
+        $this->assertSame('Hackmaniac', $connected->account_name);
+        $this->assertSame($longAvatarUrl, $connected->account_avatar);
     }
 }

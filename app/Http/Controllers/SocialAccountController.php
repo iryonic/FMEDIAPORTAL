@@ -106,9 +106,13 @@ class SocialAccountController extends Controller
                 ],
                 [
                     'platform_id' => $platformModel->id,
-                    'account_name' => $accountData['account_name'],
-                    'account_username' => $accountData['account_username'],
-                    'account_avatar' => $accountData['account_avatar'],
+                    'account_name' => Str::limit(trim((string) ($accountData['account_name'] ?? $service->getPlatformName())), 255, ''),
+                    'account_username' => filled($accountData['account_username'] ?? null)
+                        ? Str::limit(trim((string) $accountData['account_username']), 255, '')
+                        : null,
+                    'account_avatar' => filled($accountData['account_avatar'] ?? null)
+                        ? trim((string) $accountData['account_avatar'])
+                        : null,
                     'token_expires_at' => !empty($accountData['expires_in']) ? now()->addSeconds($accountData['expires_in']) : null,
                     'connection_status' => 'connected',
                     'capabilities' => $accountData['capabilities'] ?? [],
