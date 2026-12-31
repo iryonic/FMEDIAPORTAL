@@ -122,25 +122,23 @@
             ->values()
             ->all();
     } else {
-        $seedAccountIds = ($allAccounts ?? collect())
-            ->whereIn('connection_status', ['connected', 'expiring'])
-            ->filter(fn ($a) => $a->platform_slug !== 'whatsapp' || $inferredContentType === 'story_status')
-            ->pluck('id')
-            ->map('intval')
-            ->take(4)
-            ->values()
-            ->all();
-    }
-
-    $initialStoryFocus = old('studio_meta.story_focus', $oldStudioMeta['story_focus'] ?? null);
-    if (!$initialStoryFocus) {
-        if ($requestedType === 'status' || $requestedPlatform === 'whatsapp') {
-            $initialStoryFocus = 'status';
-        } elseif ($inferredContentType === 'story_status') {
-            $selSlugs = ($allAccounts ?? collect())->whereIn('id', $seedAccountIds)->pluck('platform_slug')->all();
-            $initialStoryFocus = (!empty($selSlugs) && count(array_diff($selSlugs, ['whatsapp'])) === 0) ? 'status' : 'story';
+        $seedCandidates = ($allAccounts ?? collect())
+            ->whereIn('connection_status', ['connected', 'expiring']);
+        if ($inferredContentType === 'story_status') {
+            $seedAccountIds = $seedCandidates
+                ->filter(fn ($a) => ($formatSpecs['story_status']['platforms'][$a->platform_slug]['mode'] ?? 'unsupported') !== 'unsupported')
+                ->pluck('id')
+                ->map('intval')
+                ->values()
+                ->all();
         } else {
-            $initialStoryFocus = 'story';
+            $seedAccountIds = $seedCandidates
+                ->filter(fn ($a) => $a->platform_slug !== 'whatsapp')
+                ->pluck('id')
+                ->map('intval')
+                ->take(4)
+                ->values()
+                ->all();
         }
     }
 
@@ -206,8 +204,7 @@
     $supportsFormat = [
         'image_post' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['image_post']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
         'video_post' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['video_post']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
-        'story' => !$hasAnyAccounts || count(array_intersect($allSlugs, ['instagram', 'facebook'])) > 0,
-        'status' => in_array('whatsapp', $allSlugs, true),
+        'story_status' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['story_status']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
         'carousel' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['carousel']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
     ];
     $enabledFormatCount = collect($supportsFormat)->filter()->count();
@@ -219,7 +216,6 @@
 
     $studioBootConfig = [
         'contentType' => $inferredContentType,
-        'storyFocus' => $initialStoryFocus,
         'initialStep' => $errors->any() ? 4 : ($isEdit || $duplicateSource ? 4 : 1),
         'accounts' => $accountsPayload,
         'formatSpecs' => $formatSpecs,
@@ -421,7 +417,6 @@
         <input type="hidden" name="scheduled_at" x-ref="scheduledAtInput" :value="scheduledDateTime">
         <input type="hidden" name="content_type" :value="contentType">
         <input type="hidden" name="thumbnail_media_id" :value="thumbnailMediaId || ''">
-        <input type="hidden" name="studio_meta[story_focus]" :value="storyFocus || 'story'">
         <template x-if="ffmpegAvailable">
             <span>
                 <input type="hidden" name="studio_meta[video_trim][start]" :value="videoTrim.start || 0">
@@ -466,13 +461,13 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 {{ $enabledFormatCount === 4 ? 'lg:grid-cols-2' : 'lg:grid-cols-3' }} gap-4">
                 @if($supportsFormat['image_post'])
                 <button type="button"
-                        @click="selectFormatOption('image_post', '')"
-                        @dblclick="selectFormatOption('image_post', ''); goToNextFrom(1)"
-                        :aria-pressed="isFormatOptionActive('image_post', '')"
+                        @click="selectFormatOption('image_post')"
+                        @dblclick="selectFormatOption('image_post'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('image_post')"
                         class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                        :class="[isFormatOptionActive('image_post', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'image_post:' ? 'cs-card-pop' : '']">
+                        :class="[isFormatOptionActive('image_post') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'image_post' ? 'cs-card-pop' : '']">
                     <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
-                         :class="isFormatOptionActive('image_post', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                         :class="isFormatOptionActive('image_post') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
                         <div class="w-28 bg-white dark:bg-[#0B0B0D] rounded-[8px] border border-[#E5E7F0] dark:border-[#24242D] p-1.5 shadow-xs transition-transform duration-200 group-hover:scale-[1.06] group-hover:-rotate-1">
                             <div class="w-full h-14 rounded-[5px] bg-primary-soft dark:bg-primary/25 flex items-center justify-center relative overflow-hidden">
                                 <x-ui.icon name="image" size="lg" class="text-primary-ink dark:text-primary-dark-text transition-transform duration-200 group-hover:scale-110" />
@@ -486,18 +481,18 @@
                             </div>
                         </div>
                         <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
-                              :class="isFormatOptionActive('image_post', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
-                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('image_post', '')" />
+                              :class="isFormatOptionActive('image_post') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('image_post')" />
                         </span>
                     </div>
                     <div>
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Image post</span>
-                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('image_post', '').length + ' ready'"></span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('image_post').length + ' ready'"></span>
                         </div>
                         <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Single or multi-photo feed &amp; community posts.</p>
                         <div class="flex items-center gap-1 mt-2">
-                            <template x-for="ca in formatCompatibleAccounts('image_post', '').slice(0, 5)" :key="'fc-img-' + ca.id">
+                            <template x-for="ca in formatCompatibleAccounts('image_post').slice(0, 5)" :key="'fc-img-' + ca.id">
                                 <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
                         </div>
@@ -507,13 +502,13 @@
 
                 @if($supportsFormat['video_post'])
                 <button type="button"
-                        @click="selectFormatOption('video_post', '')"
-                        @dblclick="selectFormatOption('video_post', ''); goToNextFrom(1)"
-                        :aria-pressed="isFormatOptionActive('video_post', '')"
+                        @click="selectFormatOption('video_post')"
+                        @dblclick="selectFormatOption('video_post'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('video_post')"
                         class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                        :class="[isFormatOptionActive('video_post', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'video_post:' ? 'cs-card-pop' : '']">
+                        :class="[isFormatOptionActive('video_post') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'video_post' ? 'cs-card-pop' : '']">
                     <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
-                         :class="isFormatOptionActive('video_post', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                         :class="isFormatOptionActive('video_post') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
                         <div class="w-32 h-[72px] rounded-[8px] bg-[#18181D] border border-[#2C2C36] p-2 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.06] group-hover:rotate-1 shadow-sm">
                             <div class="flex-1 flex items-center justify-center">
                                 <span class="w-8 h-8 rounded-full bg-primary text-[var(--color-on-primary)] flex items-center justify-center transition-transform duration-200 group-hover:scale-110">
@@ -525,18 +520,18 @@
                             </div>
                         </div>
                         <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
-                              :class="isFormatOptionActive('video_post', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
-                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('video_post', '')" />
+                              :class="isFormatOptionActive('video_post') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('video_post')" />
                         </span>
                     </div>
                     <div>
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Video post</span>
-                            <span class="px-2 py-0.5 rounded-full bg-[#EFF6FF] dark:bg-blue-500/15 text-[10.5px] font-medium text-[#1D4ED8] dark:text-blue-400 tabular-nums" x-text="formatCompatibleAccounts('video_post', '').length + ' ready'"></span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#EFF6FF] dark:bg-blue-500/15 text-[10.5px] font-medium text-[#1D4ED8] dark:text-blue-400 tabular-nums" x-text="formatCompatibleAccounts('video_post').length + ' ready'"></span>
                         </div>
                         <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Standard videos, vertical Reels, &amp; Shorts.</p>
                         <div class="flex items-center gap-1 mt-2">
-                            <template x-for="ca in formatCompatibleAccounts('video_post', '').slice(0, 5)" :key="'fc-vid-' + ca.id">
+                            <template x-for="ca in formatCompatibleAccounts('video_post').slice(0, 5)" :key="'fc-vid-' + ca.id">
                                 <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
                         </div>
@@ -544,77 +539,50 @@
                 </button>
                 @endif
 
-                @if($supportsFormat['story'])
+                @if($supportsFormat['story_status'])
                 <button type="button"
-                        @click="selectFormatOption('story_status', 'story')"
-                        @dblclick="selectFormatOption('story_status', 'story'); goToNextFrom(1)"
-                        :aria-pressed="isFormatOptionActive('story_status', 'story')"
+                        @click="selectFormatOption('story_status')"
+                        @dblclick="selectFormatOption('story_status'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('story_status')"
                         class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                        :class="[isFormatOptionActive('story_status', 'story') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'story_status:story' ? 'cs-card-pop' : '']">
+                        :class="[isFormatOptionActive('story_status') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'story_status' ? 'cs-card-pop' : '']">
                     <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
-                         :class="isFormatOptionActive('story_status', 'story') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
-                        <div class="w-14 h-[88px] rounded-[10px] bg-[#18181D] border-2 border-[#343440] p-1.5 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.08] group-hover:-rotate-2 shadow-sm">
-                            <div class="space-y-1.5">
-                                <div class="flex gap-0.5">
-                                    <span class="h-0.5 flex-1 rounded-full bg-white/30 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-white"></span></span>
-                                    <span class="h-0.5 flex-1 rounded-full bg-white/30"></span>
+                         :class="isFormatOptionActive('story_status') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="relative flex items-center justify-center">
+                            <div class="w-[52px] h-[84px] rounded-[10px] bg-[#18181D] border-2 border-[#343440] p-1.5 flex flex-col justify-between -rotate-6 -translate-x-4 transition-transform duration-200 group-hover:-rotate-12 group-hover:-translate-x-6 shadow-sm">
+                                <div class="space-y-1.5">
+                                    <div class="flex gap-0.5">
+                                        <span class="h-0.5 flex-1 rounded-full bg-white/30 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-white"></span></span>
+                                        <span class="h-0.5 flex-1 rounded-full bg-white/30"></span>
+                                    </div>
+                                    <div class="flex items-center gap-1">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-[#F59E0B] ring-1 ring-white/60"></span>
+                                        <span class="h-1 w-4 rounded-full bg-white/60"></span>
+                                    </div>
                                 </div>
-                                <div class="flex items-center gap-1">
-                                    <span class="w-2.5 h-2.5 rounded-full bg-[#F59E0B] ring-1 ring-white/60"></span>
-                                    <span class="h-1 w-5 rounded-full bg-white/60"></span>
-                                </div>
+                                <div class="h-2 w-full rounded-full border border-white/35"></div>
                             </div>
-                            <div class="h-2 w-full rounded-full border border-white/35"></div>
+                            <div class="w-[52px] h-[84px] rounded-[10px] bg-[#0B141A] border-2 border-[#1F3A32] p-1.5 flex flex-col justify-between rotate-6 translate-x-4 transition-transform duration-200 group-hover:rotate-12 group-hover:translate-x-6 shadow-sm">
+                                <div class="h-0.5 w-full rounded-full bg-white/25 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-[#25D366]"></span></div>
+                                <div class="w-6 h-6 rounded-full border-2 border-[#25D366] bg-[#075E54] text-white flex items-center justify-center mx-auto transition-transform duration-200 group-hover:scale-110">
+                                    <x-ui.icon name="zap" size="xs" />
+                                </div>
+                                <div class="h-1 w-6 mx-auto rounded-full bg-white/40"></div>
+                            </div>
                         </div>
                         <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
-                              :class="isFormatOptionActive('story_status', 'story') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
-                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('story_status', 'story')" />
+                              :class="isFormatOptionActive('story_status') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('story_status')" />
                         </span>
                     </div>
                     <div>
                         <div class="flex items-center justify-between gap-2">
-                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Story</span>
-                            <span class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[10.5px] font-medium text-[#B45309] dark:text-amber-300 tabular-nums" x-text="formatCompatibleAccounts('story_status', 'story').length + ' ready'"></span>
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Story / Status</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[10.5px] font-medium text-[#B45309] dark:text-amber-300 tabular-nums" x-text="formatCompatibleAccounts('story_status').length + ' ready'"></span>
                         </div>
-                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Full-screen 9:16 24-hour Stories (IG · FB).</p>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">24-hour vertical Stories &amp; WhatsApp Status.</p>
                         <div class="flex items-center gap-1 mt-2">
-                            <template x-for="ca in formatCompatibleAccounts('story_status', 'story').slice(0, 5)" :key="'fc-st-' + ca.id">
-                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
-                            </template>
-                        </div>
-                    </div>
-                </button>
-                @endif
-
-                @if($supportsFormat['status'])
-                <button type="button"
-                        @click="selectFormatOption('story_status', 'status')"
-                        @dblclick="selectFormatOption('story_status', 'status'); goToNextFrom(1)"
-                        :aria-pressed="isFormatOptionActive('story_status', 'status')"
-                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                        :class="[isFormatOptionActive('story_status', 'status') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'story_status:status' ? 'cs-card-pop' : '']">
-                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
-                         :class="isFormatOptionActive('story_status', 'status') ? 'bg-[#E8F7F0] dark:bg-emerald-500/15 border-[#00865A]/35' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
-                        <div class="w-14 h-[88px] rounded-[10px] bg-[#0B141A] border-2 border-[#1F3A32] p-1.5 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.08] group-hover:rotate-2 shadow-sm">
-                            <div class="h-0.5 w-full rounded-full bg-white/25 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-[#25D366]"></span></div>
-                            <div class="w-7 h-7 rounded-full border-2 border-[#25D366] bg-[#075E54] text-white flex items-center justify-center mx-auto transition-transform duration-200 group-hover:scale-110">
-                                <x-ui.icon name="zap" size="xs" />
-                            </div>
-                            <div class="h-1 w-8 mx-auto rounded-full bg-white/40"></div>
-                        </div>
-                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
-                              :class="isFormatOptionActive('story_status', 'status') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
-                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('story_status', 'status')" />
-                        </span>
-                    </div>
-                    <div>
-                        <div class="flex items-center justify-between gap-2">
-                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Status</span>
-                            <span class="px-2 py-0.5 rounded-full bg-[#E8F7F0] dark:bg-emerald-500/15 text-[10.5px] font-medium text-[#00865A] dark:text-emerald-400">WhatsApp</span>
-                        </div>
-                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">24h vertical WhatsApp Status kit.</p>
-                        <div class="flex items-center gap-1 mt-2">
-                            <template x-for="ca in formatCompatibleAccounts('story_status', 'status').slice(0, 5)" :key="'fc-wa-' + ca.id">
+                            <template x-for="ca in formatCompatibleAccounts('story_status').slice(0, 5)" :key="'fc-st-' + ca.id">
                                 <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
                         </div>
@@ -624,13 +592,13 @@
 
                 @if($supportsFormat['carousel'])
                 <button type="button"
-                        @click="selectFormatOption('carousel', '')"
-                        @dblclick="selectFormatOption('carousel', ''); goToNextFrom(1)"
-                        :aria-pressed="isFormatOptionActive('carousel', '')"
+                        @click="selectFormatOption('carousel')"
+                        @dblclick="selectFormatOption('carousel'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('carousel')"
                         class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                        :class="[isFormatOptionActive('carousel', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'carousel:' ? 'cs-card-pop' : '']">
+                        :class="[isFormatOptionActive('carousel') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'carousel' ? 'cs-card-pop' : '']">
                     <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
-                         :class="isFormatOptionActive('carousel', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                         :class="isFormatOptionActive('carousel') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
                         <div class="relative flex items-center justify-center">
                             <span class="w-14 h-[68px] rounded-[7px] bg-white/90 dark:bg-[#141418] border border-[#D4D7E5] dark:border-[#2E2E38] -rotate-6 -translate-x-5 transition-transform duration-[250ms] group-hover:-rotate-[16deg] group-hover:-translate-x-7 shadow-xs"></span>
                             <span class="w-14 h-[68px] rounded-[7px] bg-white/90 dark:bg-[#141418] border border-[#D4D7E5] dark:border-[#2E2E38] rotate-6 translate-x-5 transition-transform duration-[250ms] group-hover:rotate-[16deg] group-hover:translate-x-7 shadow-xs"></span>
@@ -644,18 +612,18 @@
                             </span>
                         </div>
                         <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
-                              :class="isFormatOptionActive('carousel', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
-                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('carousel', '')" />
+                              :class="isFormatOptionActive('carousel') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('carousel')" />
                         </span>
                     </div>
                     <div>
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Carousel</span>
-                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('carousel', '').length + ' ready'"></span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('carousel').length + ' ready'"></span>
                         </div>
                         <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Swipeable 2–20 slide photo deck with custom crops.</p>
                         <div class="flex items-center gap-1 mt-2">
-                            <template x-for="ca in formatCompatibleAccounts('carousel', '').slice(0, 5)" :key="'fc-car-' + ca.id">
+                            <template x-for="ca in formatCompatibleAccounts('carousel').slice(0, 5)" :key="'fc-car-' + ca.id">
                                 <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
                         </div>

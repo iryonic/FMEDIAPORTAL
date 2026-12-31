@@ -241,7 +241,6 @@ export function createContentComposerState(config) {
         stepDir: 1,
         stepError: '',
         contentType: config.contentType || 'image_post',
-        storyFocus: config.storyFocus || 'story',
         formatPulseKey: '',
         lastPoppedAccountId: null,
         channelSearch: '',
@@ -386,7 +385,6 @@ export function createContentComposerState(config) {
                     localStorage.setItem(this.storageKey(), JSON.stringify({
                         savedAt: Date.now(),
                         contentType: this.contentType,
-                        storyFocus: this.storyFocus,
                         selectedAccountIds: this.selectedAccountIds,
                         masterTitle: this.masterTitle,
                         masterCaption: this.masterCaption,
@@ -411,7 +409,6 @@ export function createContentComposerState(config) {
                 if (!raw) return;
                 const d = JSON.parse(raw);
                 if (d.contentType) this.contentType = d.contentType;
-                if (typeof d.storyFocus === 'string') this.storyFocus = d.storyFocus;
                 if (Array.isArray(d.selectedAccountIds)) this.selectedAccountIds = d.selectedAccountIds.map(Number);
                 if (typeof d.masterTitle === 'string') this.masterTitle = d.masterTitle;
                 if (typeof d.masterCaption === 'string') this.masterCaption = d.masterCaption;
@@ -523,34 +520,27 @@ export function createContentComposerState(config) {
             this.goToStep(targetStep);
         },
 
-        isFormatOptionActive(type, focus = '') {
-            if (this.contentType !== type) return false;
-            if (type !== 'story_status') return true;
-            return (this.storyFocus || 'story') === (focus || 'story');
+        isFormatOptionActive(type) {
+            return this.contentType === type;
         },
 
-        selectFormatOption(type, focus = '') {
+        selectFormatOption(type) {
+            const wasDifferent = this.contentType !== type;
             this.stepError = '';
             this.contentType = type;
-            this.storyFocus = focus || (type === 'story_status' ? 'story' : '');
             this.slideIndex = 0;
             this.uploadAssetKind = type === 'video_post' ? 'reel' : (type === 'story_status' ? 'image' : 'auto');
-            this.triggerFormatPop(`${type}:${this.storyFocus}`);
+            this.triggerFormatPop(type);
 
-            if (type === 'story_status' && this.storyFocus === 'status') {
-                const waIds = this.allAccounts
-                    .filter((a) => a.platform_slug === 'whatsapp' && this.computeClientEval(a).compatibility !== 'unsupported')
-                    .map((a) => Number(a.id));
-                if (waIds.length > 0) {
-                    this.selectedAccountIds = waIds;
+            if (type === 'story_status' && wasDifferent) {
+                const storyCompatIds = this.formatCompatibleAccounts('story_status').map((a) => Number(a.id));
+                if (storyCompatIds.length > 0) {
+                    this.selectedAccountIds = storyCompatIds;
                 }
             } else {
                 this.selectedAccountIds = this.selectedAccountIds.filter((id) => {
                     const acc = this.allAccounts.find((a) => a.id === id);
                     if (!acc) return false;
-                    if (type === 'story_status' && this.storyFocus === 'story' && acc.platform_slug === 'whatsapp') {
-                        return false;
-                    }
                     return this.computeClientEval(acc).compatibility !== 'unsupported';
                 });
             }
@@ -566,16 +556,14 @@ export function createContentComposerState(config) {
         },
 
         setContentType(type) {
-            this.selectFormatOption(type, type === 'story_status' ? (this.storyFocus || 'story') : '');
+            this.selectFormatOption(type);
         },
 
         activeFormatLabel() {
-            if (this.contentType === 'story_status') {
-                return this.storyFocus === 'status' ? 'WhatsApp Status' : 'Story';
-            }
             return {
                 image_post: 'Image post',
                 video_post: 'Video post',
+                story_status: 'Story / Status',
                 carousel: 'Carousel',
             }[this.contentType] || this.contentType;
         },
@@ -688,7 +676,7 @@ export function createContentComposerState(config) {
             return {
                 image_post: 'Upload photos',
                 video_post: 'Upload video & cover frame',
-                story_status: this.storyFocus === 'status' ? 'Upload WhatsApp Status deck' : 'Upload vertical Story slides',
+                story_status: 'Upload vertical Story / Status slides',
                 carousel: 'Upload & order carousel slides',
             }[this.contentType] || 'Upload media';
         },
@@ -697,9 +685,7 @@ export function createContentComposerState(config) {
             return {
                 image_post: 'Attach photos and crop individual frames.',
                 video_post: 'Drop a single MP4, MOV, or WebM clip.',
-                story_status: this.storyFocus === 'status'
-                    ? '9:16 vertical framing · <=30s recommended.'
-                    : '9:16 vertical framing for 24-hour Stories.',
+                story_status: '9:16 vertical framing · 24-hour Stories & WhatsApp Status (video <=30s for WA).',
                 carousel: '2–20 slides · drag cards to reorder.',
             }[this.contentType] || '';
         },
@@ -836,14 +822,11 @@ export function createContentComposerState(config) {
             });
         },
 
-        formatCompatibleAccounts(type, focus = '') {
+        formatCompatibleAccounts(type) {
             const specs = this.formatSpecs || {};
             const typeSpec = specs[type] || { platforms: {} };
             return (this.allAccounts || []).filter((acc) => {
-                const slug = acc.platform_slug;
-                if (type === 'story_status' && focus === 'status') return slug === 'whatsapp';
-                if (type === 'story_status' && focus === 'story' && slug === 'whatsapp') return false;
-                const rule = typeSpec.platforms && typeSpec.platforms[slug];
+                const rule = typeSpec.platforms && typeSpec.platforms[acc.platform_slug];
                 return rule && rule.mode !== 'unsupported';
             });
         },
