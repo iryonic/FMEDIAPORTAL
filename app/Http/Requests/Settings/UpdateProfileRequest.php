@@ -19,6 +19,7 @@ class UpdateProfileRequest extends FormRequest
             'phone' => ['nullable', 'string', 'max:50'],
             'bio' => ['nullable', 'string', 'max:500'],
             'timezone' => ['required', 'string', 'timezone'],
+            'avatar' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:4096'],
         ];
     }
 }

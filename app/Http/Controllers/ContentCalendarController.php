@@ -20,18 +20,23 @@ class ContentCalendarController extends Controller
         Gate::authorize('viewAny', Content::class);
 
         $user = auth()->user();
-        $month = $request->string('month')->trim()->value() ?: now()->format('Y-m');
+        $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+        $appTz = config('app.timezone', 'UTC');
+
+        $month = $request->string('month')->trim()->value() ?: now($workspaceTz)->format('Y-m');
         try {
-            $date = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+            $date = Carbon::createFromFormat('!Y-m', $month, $workspaceTz)->startOfMonth();
         } catch (\Throwable $e) {
-            $date = now()->startOfMonth();
+            $date = now($workspaceTz)->startOfMonth();
         }
 
         $connectedAccounts = SocialAccount::where('connection_status', 'connected')->get();
 
-        // Get all posts scheduled or published in visible month range
-        $start = $date->copy()->startOfMonth()->subDays(7);
-        $end = $date->copy()->endOfMonth()->addDays(7);
+        // Visible calendar range converted cleanly from workspace timezone to DB/app timezone
+        $startLocal = $date->copy()->startOfMonth()->subDays(7)->startOfDay();
+        $endLocal = $date->copy()->endOfMonth()->addDays(7)->endOfDay();
+        $start = $startLocal->copy()->setTimezone($appTz);
+        $end = $endLocal->copy()->setTimezone($appTz);
 
         $eventsQuery = Content::with(['media', 'author', 'campaign'])
             ->where(function ($q) use ($start, $end) {
@@ -39,7 +44,7 @@ class ContentCalendarController extends Controller
                   ->orWhereBetween('published_at', [$start, $end]);
             });
 
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $eventsQuery->where(function ($q) use ($user) {
                 $q->where('user_id', $user->id)
                   ->orWhereIn('status', ['published', 'approved', 'scheduled']);
@@ -54,9 +59,31 @@ class ContentCalendarController extends Controller
             $eventsQuery->where('status', $status);
         }
 
-        $events = $eventsQuery->get();
+        $events = $eventsQuery->orderByRaw('COALESCE(scheduled_at, published_at, created_at) ASC')->get();
 
-        return view('calendar.index', compact('events', 'date', 'connectedAccounts'));
+        // Unscheduled queue: approved, submitted, or draft items ready to drag onto the calendar
+        $unscheduledQuery = Content::with(['media', 'author', 'campaign'])
+            ->whereNull('scheduled_at')
+            ->whereIn('status', $user->hasAnyRole(['Super Admin', 'Admin'])
+                ? ['approved', 'submitted', 'draft']
+                : ['approved', 'draft']);
+
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
+            $unscheduledQuery->where('user_id', $user->id);
+        }
+
+        $unscheduledItems = $unscheduledQuery
+            ->latest('updated_at')
+            ->limit(18)
+            ->get();
+
+        return view('calendar.index', compact(
+            'events',
+            'unscheduledItems',
+            'date',
+            'connectedAccounts',
+            'workspaceTz'
+        ));
     }
 
     public function events(Request $request): JsonResponse
@@ -105,12 +132,19 @@ class ContentCalendarController extends Controller
         return response()->json($data);
     }
 
-    public function reschedule(Request $request, Content $content): RedirectResponse
+    public function reschedule(Request $request, Content $content): RedirectResponse|JsonResponse
     {
         Gate::authorize('schedule', $content);
 
-        if (!in_array($content->status, ['scheduled', 'approved', 'publishing'], true)) {
-            return back()->with('error', "Only scheduled or approved posts can be rescheduled cleanly (current status: {$content->status}).");
+        $isJson = $request->wantsJson() || $request->expectsJson();
+
+        if (! in_array($content->status, ['scheduled', 'approved', 'publishing'], true)) {
+            $msg = "Only scheduled or approved posts can be rescheduled cleanly (current status: {$content->status}).";
+            if ($isJson) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+
+            return back()->with('error', $msg);
         }
 
         $validated = $request->validate([
@@ -118,14 +152,14 @@ class ContentCalendarController extends Controller
         ]);
 
         $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
-        $utcScheduledAt = Carbon::parse($validated['scheduled_at'], $workspaceTz)
-            ->setTimezone(config('app.timezone', 'UTC'));
+        $localWhen = Carbon::parse($validated['scheduled_at'], $workspaceTz);
+        $utcScheduledAt = $localWhen->copy()->setTimezone(config('app.timezone', 'UTC'));
 
         $content->scheduled_at = $utcScheduledAt;
         $content->status = 'scheduled';
         $content->save();
 
-        // Update corresponding publishing jobs
+        // Update corresponding publishing jobs (or keep any existing queued/scheduled job in sync)
         PublishingJob::where('content_id', $content->id)
             ->whereIn('status', ['scheduled', 'queued'])
             ->update([
@@ -133,7 +167,27 @@ class ContentCalendarController extends Controller
                 'status' => 'scheduled',
             ]);
 
-        return back()->with('success', "Post '{$content->title}' rescheduled to " . $utcScheduledAt->copy()->timezone($workspaceTz)->format('M d, Y h:i A'));
+        $msg = "Post '{$content->title}' rescheduled to ".$localWhen->format('M d, Y h:i A');
+
+        if ($isJson) {
+            return response()->json([
+                'success' => true,
+                'message' => $msg,
+                'event' => [
+                    'id' => $content->id,
+                    'date' => $localWhen->format('Y-m-d'),
+                    'date_label' => $localWhen->format('D, M j'),
+                    'time_label' => $localWhen->format('h:i A'),
+                    'time_24' => $localWhen->format('H:i'),
+                    'hour' => (int) $localWhen->format('G'),
+                    'datetime_local' => $localWhen->format('Y-m-d\TH:i'),
+                    'status' => $content->status,
+                    'can_reschedule' => true,
+                ],
+            ]);
+        }
+
+        return back()->with('success', $msg);
     }
 }
 

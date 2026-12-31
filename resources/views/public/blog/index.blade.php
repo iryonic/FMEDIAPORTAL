@@ -157,7 +157,7 @@
                                 @if($article->resolved_cover_url)
                                     <img src="{{ $article->resolved_cover_url }}" alt="{{ $article->title }}" class="w-28 h-20 object-cover border border-[#080808]/15 shrink-0">
                                 @endif
-                                <span class="text-[12px] font-semibold uppercase text-[#080808] shrink-0">{{ $article->read_time_minutes }}m &rarr;</span>
+                                <span class="text-[12px] font-semibold uppercase text-[#080808] shrink-0">{{ $article->read_time_minutes }}m read</span>
                             </div>
                         </a>
                         @endforeach

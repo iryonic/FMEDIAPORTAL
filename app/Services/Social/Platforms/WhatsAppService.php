@@ -5,6 +5,7 @@ namespace App\Services\Social\Platforms;
 use App\Models\Content;
 use App\Models\PublishingJob;
 use App\Models\SocialAccount;
+use App\Services\Social\PlatformCompatibilityMatrix;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -22,7 +23,7 @@ class WhatsAppService extends BasePlatformService
 
     public function getOAuthRedirectUrl(string $state): string
     {
-        if (!$this->isConfigured()) {
+        if (! $this->isConfigured()) {
             throw new \RuntimeException('WhatsApp Business Cloud integration is not configured. Enter Meta App ID and Secret in Settings > OAuth credentials.');
         }
 
@@ -33,7 +34,7 @@ class WhatsAppService extends BasePlatformService
             'business_management',
         ]);
 
-        return 'https://www.facebook.com/v21.0/dialog/oauth?' . http_build_query([
+        return 'https://www.facebook.com/v21.0/dialog/oauth?'.http_build_query([
             'client_id' => $creds['client_id'],
             'redirect_uri' => $this->getRedirectUri(),
             'state' => $state,
@@ -54,7 +55,7 @@ class WhatsAppService extends BasePlatformService
         ]);
 
         if ($tokenRes->failed()) {
-            throw new \RuntimeException('Failed to obtain WhatsApp Graph token: ' . $tokenRes->body());
+            throw new \RuntimeException('Failed to obtain WhatsApp Graph token: '.$tokenRes->body());
         }
 
         $token = $tokenRes->json()['access_token'];
@@ -64,7 +65,7 @@ class WhatsAppService extends BasePlatformService
         ]);
 
         if ($businessesRes->failed()) {
-            throw new \RuntimeException('Failed to discover WhatsApp Business Accounts: ' . $businessesRes->body());
+            throw new \RuntimeException('Failed to discover WhatsApp Business Accounts: '.$businessesRes->body());
         }
 
         $businesses = $businessesRes->json()['data'] ?? [];
@@ -73,14 +74,14 @@ class WhatsAppService extends BasePlatformService
             $wabas = $biz['owned_whatsapp_business_accounts']['data'] ?? [];
             foreach ($wabas as $waba) {
                 $phones = $waba['phone_numbers']['data'] ?? [];
-                if (!empty($phones)) {
+                if (! empty($phones)) {
                     $phoneNode = $phones[0];
                     break 2;
                 }
             }
         }
 
-        if (!$phoneNode || empty($phoneNode['id'])) {
+        if (! $phoneNode || empty($phoneNode['id'])) {
             throw new \RuntimeException('No active WhatsApp Business Cloud Phone Number found on this Meta account.');
         }
 
@@ -103,16 +104,16 @@ class WhatsAppService extends BasePlatformService
     public function validateContent(Content $content, ?array $variantSettings = []): array
     {
         $errors = [];
-        $text = trim($content->getEffectiveCaption('whatsapp') . "\n\n" . $content->getEffectiveHashtags('whatsapp'));
+        $text = trim($content->getEffectiveCaption('whatsapp')."\n\n".$content->getEffectiveHashtags('whatsapp'));
         $hasMedia = $content->media->isNotEmpty();
 
-        if ($text === '' && !$hasMedia) {
+        if ($text === '' && ! $hasMedia) {
             $errors[] = 'WhatsApp dispatch requires a message body or image/video attachment.';
         }
 
         if ($hasMedia && mb_strlen($text) > 1024) {
             $errors[] = 'WhatsApp media caption exceeds 1,024 characters.';
-        } elseif (!$hasMedia && mb_strlen($text) > 4096) {
+        } elseif (! $hasMedia && mb_strlen($text) > 4096) {
             $errors[] = 'WhatsApp message text exceeds 4,096 characters.';
         }
 
@@ -121,7 +122,28 @@ class WhatsAppService extends BasePlatformService
 
     public function publish(SocialAccount $account, Content $content, PublishingJob $job): array
     {
-        if (!$this->isConfigured()) {
+        $vSettings = $content->getEffectiveSettingsForAccount($account);
+        $contentType = $content->resolveContentType();
+        $isStatusWorkflow = $content->content_type === 'story_status'
+            || ($vSettings['whatsapp_mode'] ?? '') === 'status'
+            || trim((string) ($vSettings['recipient'] ?? '')) === '';
+
+        // Dedicated WhatsApp Status destination: Official Cloud API has no Status endpoint.
+        // Never send a direct WhatsApp message/chat thread instead of Status; route to Guided Manual Kit.
+        if ($isStatusWorkflow) {
+            $intended = ($content->media->count() > 1) ? 'whatsapp_status_sequence' : 'whatsapp_status';
+
+            return [
+                'success' => false,
+                'manual_required' => true,
+                'intended_format' => $intended,
+                'manual_instructions' => app(PlatformCompatibilityMatrix::class)
+                    ->buildManualInstructions('whatsapp', $contentType, 'WhatsApp Status'),
+                'error' => 'Official WhatsApp Cloud API does not provide a WhatsApp Status publishing endpoint. Complete via Guided WhatsApp Status Kit in Publishing Queue.',
+            ];
+        }
+
+        if (! $this->isConfigured()) {
             return [
                 'success' => false,
                 'error' => 'WhatsApp Business Cloud credentials are not configured.',
@@ -129,32 +151,22 @@ class WhatsAppService extends BasePlatformService
         }
 
         $token = $account->decrypted_token;
-        if (!$token) {
+        if (! $token) {
             return [
                 'success' => false,
                 'error' => 'No active WhatsApp Cloud API token found.',
             ];
         }
 
-        $variant = $content->getVariant('whatsapp');
-        $vSettings = is_array($variant?->platform_settings) ? $variant->platform_settings : [];
-
-        $text = trim($content->getEffectiveCaption('whatsapp') . "\n\n" . $content->getEffectiveHashtags('whatsapp'));
+        $text = trim($content->getEffectiveCaptionForAccount($account)."\n\n".$content->getEffectiveHashtagsForAccount($account));
         $ctaUrl = trim((string) ($vSettings['cta_url'] ?? ''));
-        if ($ctaUrl !== '' && !str_contains($text, $ctaUrl)) {
-            $text = trim($text . "\n\n" . $ctaUrl);
+        if ($ctaUrl !== '' && ! str_contains($text, $ctaUrl)) {
+            $text = trim($text."\n\n".$ctaUrl);
         }
 
-        // Recipient Phone / Channel target in E.164 or JID format (e.g. 919810400108)
+        // Recipient Phone / Channel target in E.164 format (only used for explicit Cloud broadcast overrides)
         $rawRecipient = trim((string) ($vSettings['recipient'] ?? ''));
         $recipient = $rawRecipient !== '' ? preg_replace('/[^\d]/', '', $rawRecipient) : '';
-
-        if ($recipient === '') {
-            return [
-                'success' => false,
-                'error' => 'Specify a destination WhatsApp recipient / broadcast number in the WhatsApp tab.',
-            ];
-        }
 
         $broadcastMode = (string) ($vSettings['broadcast_mode'] ?? 'media_caption');
         $phoneNumberId = $account->account_id;
@@ -168,7 +180,7 @@ class WhatsAppService extends BasePlatformService
                 'to' => $recipient,
             ];
 
-            if ($broadcastMode === 'text_preview' || (!$firstVideo && !$firstImage)) {
+            if ($broadcastMode === 'text_preview' || (! $firstVideo && ! $firstImage)) {
                 $payload['type'] = 'text';
                 $payload['text'] = [
                     'preview_url' => true,
@@ -194,7 +206,7 @@ class WhatsAppService extends BasePlatformService
             if ($res->failed()) {
                 return [
                     'success' => false,
-                    'error' => 'WhatsApp Cloud API error: ' . ($res->json()['error']['message'] ?? $res->body()),
+                    'error' => 'WhatsApp Cloud API error: '.($res->json()['error']['message'] ?? $res->body()),
                 ];
             }
 
@@ -210,7 +222,7 @@ class WhatsAppService extends BasePlatformService
                 'response' => $res->json(),
             ];
         } catch (\Throwable $e) {
-            Log::error('WhatsApp Cloud API publish error: ' . $e->getMessage());
+            Log::error('WhatsApp Cloud API publish error: '.$e->getMessage());
 
             return [
                 'success' => false,

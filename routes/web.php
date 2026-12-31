@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\ActivityLogController;
+use App\Http\Controllers\AdminSearchController;
 use App\Http\Controllers\AnalyticsController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ContentApprovalController;
@@ -46,11 +47,14 @@ Route::middleware(['auth', 'active'])->group(function () {
 
     // Dashboard
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+    Route::get('/search', [AdminSearchController::class, 'index'])->name('admin.search');
 
     // Publishing & Content Studio
     Route::prefix('content')->name('content.')->group(function () {
         Route::get('/', [ContentStudioController::class, 'index'])->name('index');
         Route::get('/create', [ContentStudioController::class, 'create'])->name('create');
+        Route::post('/compatibility-check', [ContentStudioController::class, 'checkCompatibility'])->name('compatibility-check');
+        Route::post('/bulk', [ContentStudioController::class, 'bulkAction'])->name('bulk');
         Route::post('/', [ContentStudioController::class, 'store'])->name('store');
         Route::get('/drafts', [ContentStudioController::class, 'drafts'])->name('drafts');
         Route::get('/{content}/edit', [ContentStudioController::class, 'edit'])->name('edit');
@@ -74,9 +78,11 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::get('/queue', [PublishingQueueController::class, 'index'])->name('queue');
         Route::get('/queue/status', [PublishingQueueController::class, 'status'])->name('queue.status');
         Route::post('/process-queued', [PublishingQueueController::class, 'processQueued'])->name('process-queued');
+        Route::post('/bulk', [PublishingQueueController::class, 'bulkAction'])->name('bulk');
         Route::get('/published', [PublishingQueueController::class, 'published'])->name('published');
         Route::get('/failed', [PublishingQueueController::class, 'failed'])->name('failed');
         Route::post('/{job}/process', [PublishingQueueController::class, 'processJob'])->name('process');
+        Route::post('/{job}/complete-manual', [PublishingQueueController::class, 'completeManual'])->name('complete-manual');
         Route::post('/{job}/retry', [PublishingQueueController::class, 'retry'])->name('retry');
         Route::post('/{job}/cancel', [PublishingQueueController::class, 'cancel'])->name('cancel');
     });
@@ -93,6 +99,7 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::get('/', [MediaLibraryController::class, 'index'])->name('index');
         Route::post('/upload', [MediaLibraryController::class, 'upload'])->name('upload');
         Route::post('/upload-chunk', [MediaLibraryController::class, 'uploadChunk'])->name('upload-chunk');
+        Route::post('/{asset}/thumbnail', [MediaLibraryController::class, 'updateThumbnail'])->name('thumbnail');
         Route::patch('/{asset}', [MediaLibraryController::class, 'update'])->name('update');
         Route::post('/bulk', [MediaLibraryController::class, 'bulkAction'])->name('bulk');
         Route::post('/folder', [MediaLibraryController::class, 'storeFolder'])->name('folder.store');
@@ -121,6 +128,13 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::prefix('team')->name('team.')->group(function () {
         Route::get('/', [TeamController::class, 'index'])->name('index');
         Route::get('/creators', [TeamController::class, 'creators'])->name('creators');
+        Route::middleware('role:Super Admin')->group(function () {
+            Route::get('/permissions', [TeamController::class, 'permissions'])->name('permissions');
+            Route::put('/permissions/{user}', [TeamController::class, 'updateUserPermissions'])->name('permissions.update');
+            Route::delete('/permissions/{user}/reset', [TeamController::class, 'resetUserPermissions'])->name('permissions.reset');
+            Route::post('/roles/{role}/permissions', [TeamController::class, 'updateRolePermissions'])->name('roles.permissions.update');
+        });
+        Route::post('/bulk', [TeamController::class, 'bulkAction'])->name('bulk');
         Route::post('/', [TeamController::class, 'store'])->name('store');
         Route::put('/{user}', [TeamController::class, 'update'])->name('update');
         Route::post('/{user}/toggle-status', [TeamController::class, 'toggleStatus'])->name('toggle-status');
@@ -130,10 +144,14 @@ Route::middleware(['auth', 'active'])->group(function () {
 
     // Activity Logs
     Route::get('/activity-logs', [ActivityLogController::class, 'index'])->name('activity.index');
+    Route::post('/activity-logs/clear', [ActivityLogController::class, 'clear'])
+        ->middleware('role:Super Admin')
+        ->name('activity.clear');
 
     // Notifications
     Route::prefix('notifications')->name('notifications.')->group(function () {
         Route::get('/', [NotificationController::class, 'index'])->name('index');
+        Route::post('/bulk', [NotificationController::class, 'bulkAction'])->name('bulk');
         Route::post('/{id}/read', [NotificationController::class, 'markAsRead'])->name('read');
         Route::post('/mark-all-read', [NotificationController::class, 'markAllRead'])->name('mark-all-read');
     });
@@ -152,6 +170,7 @@ Route::middleware(['auth', 'active'])->group(function () {
 
         Route::get('/blogs', [ShowcaseManagementController::class, 'blogsIndex'])->name('blogs.index');
         Route::get('/blogs/create', [ShowcaseManagementController::class, 'createBlog'])->name('blogs.create');
+        Route::post('/blogs/grammar-check', [ShowcaseManagementController::class, 'blogGrammarCheck'])->middleware('throttle:30,1')->name('blogs.grammar-check');
         Route::post('/blogs', [ShowcaseManagementController::class, 'storeBlog'])->name('blogs.store');
         Route::get('/blogs/{blog}/edit', [ShowcaseManagementController::class, 'editBlog'])->name('blogs.edit');
         Route::put('/blogs/{blog}', [ShowcaseManagementController::class, 'updateBlog'])->name('blogs.update');
@@ -160,6 +179,8 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::delete('/blogs/{blog}', [ShowcaseManagementController::class, 'destroyBlog'])->name('blogs.destroy');
 
         Route::middleware('role:Super Admin|Admin')->group(function () {
+            Route::post('/portfolio/bulk', [ShowcaseManagementController::class, 'bulkPortfolioAction'])->name('portfolio.bulk');
+            Route::post('/videos/bulk', [ShowcaseManagementController::class, 'bulkVideoAction'])->name('videos.bulk');
             Route::post('/blogs/settings', [ShowcaseManagementController::class, 'updateBlogSettings'])->name('blogs.settings');
             Route::post('/blogs/bulk', [ShowcaseManagementController::class, 'bulkBlogAction'])->name('blogs.bulk');
             Route::patch('/blogs/{blog}/quick', [ShowcaseManagementController::class, 'quickToggleBlog'])->name('blogs.quick');
@@ -179,22 +200,30 @@ Route::middleware(['auth', 'active'])->group(function () {
         // Personal Account, Password Security & Personal Alerts (All active roles)
         Route::get('/account', [SettingsController::class, 'profile'])->name('profile');
         Route::post('/account/profile', [SettingsController::class, 'updateProfile'])->name('profile.update');
+        Route::post('/account/avatar', [SettingsController::class, 'updateAvatar'])->name('avatar.update');
+        Route::delete('/account/avatar', [SettingsController::class, 'destroyAvatar'])->name('avatar.destroy');
         Route::post('/account/password', [SettingsController::class, 'updatePassword'])->name('password.update');
         Route::post('/account/preferences', [SettingsController::class, 'updatePersonalPreferences'])->name('preferences.update');
         Route::post('/account/logout-others', [SettingsController::class, 'logoutOtherDevices'])->name('sessions.logout-others');
+        Route::delete('/account/sessions/{sessionId}', [SettingsController::class, 'revokeSession'])->name('sessions.revoke');
+        Route::get('/account/export', [SettingsController::class, 'exportAccountData'])->name('account.export');
 
         // Editorial Content Library & Workspace Workflow Alerts (Admin & Super Admin)
         Route::middleware('role:Super Admin|Admin')->group(function () {
             Route::get('/content', [SettingsController::class, 'content'])->name('content');
             Route::post('/content/policy', [SettingsController::class, 'updateContentPolicy'])->name('content.policy');
             Route::post('/categories', [SettingsController::class, 'storeCategory'])->name('categories.store');
+            Route::put('/categories/{category}', [SettingsController::class, 'updateCategory'])->name('categories.update');
             Route::delete('/categories/{category}', [SettingsController::class, 'destroyCategory'])->name('categories.destroy');
             Route::post('/hashtags', [SettingsController::class, 'storeHashtagTemplate'])->name('hashtags.store');
+            Route::put('/hashtags/{template}', [SettingsController::class, 'updateHashtagTemplate'])->name('hashtags.update');
             Route::delete('/hashtags/{template}', [SettingsController::class, 'destroyHashtagTemplate'])->name('hashtags.destroy');
             Route::post('/captions', [SettingsController::class, 'storeCaptionTemplate'])->name('captions.store');
+            Route::put('/captions/{template}', [SettingsController::class, 'updateCaptionTemplate'])->name('captions.update');
             Route::delete('/captions/{template}', [SettingsController::class, 'destroyCaptionTemplate'])->name('captions.destroy');
             Route::get('/notifications', [SettingsController::class, 'notifications'])->name('notifications');
             Route::post('/notifications', [SettingsController::class, 'updateNotifications'])->name('notifications.update');
+            Route::post('/notifications/test-alert', [SettingsController::class, 'sendTestAlert'])->name('notifications.test-alert');
         });
 
         // Organization Governance, OAuth Credentials & System Diagnostics (Super Admin Only)
@@ -211,6 +240,7 @@ Route::middleware(['auth', 'active'])->group(function () {
             Route::post('/storage/purge-published', [SettingsController::class, 'purgePublishedStorage'])->name('storage.purge-published');
             Route::get('/system', [SettingsController::class, 'system'])->name('system');
             Route::post('/system/clear-cache', [SettingsController::class, 'clearCache'])->name('system.clear-cache');
+            Route::post('/system/warm-cache', [SettingsController::class, 'warmCache'])->name('system.warm-cache');
             Route::post('/system/retry-failed-jobs', [SettingsController::class, 'retryFailedJobs'])->name('system.retry-failed');
         });
     });

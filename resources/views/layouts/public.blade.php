@@ -15,6 +15,7 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
 
     <title>@yield('title', $siteCompany . ' — Integrated News, Originals & Informative Media')</title>
+    @stack('meta')
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -30,7 +31,7 @@
         })();
     </script>
 
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
+    @vite(['resources/css/public.css', 'resources/js/public.js'])
     <style>
         :root {
             --pub-bg: {{ $pubBg }};
@@ -40,6 +41,8 @@
     @stack('styles')
 </head>
 <body x-data="{ navOpen: false }" class="public-site min-h-full bg-pub-bg text-pub-on-bg antialiased flex flex-col selection:bg-pub-on-bg selection:text-pub-bg">
+    @include('partials.icon-sprite')
+    @include('partials.page-transition', ['transitionContext' => 'public'])
 
     <!-- Editorial Admin-Themed Top Navigation -->
     <header data-public-header
@@ -47,7 +50,7 @@
         <div class="w-full max-w-[1720px] mx-auto h-full px-4 sm:px-8 lg:px-12 xl:px-16 flex items-center justify-between gap-4">
             <a href="{{ route('public.home') }}" class="flex items-center gap-3 shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pub-on-bg">
                 <span class="w-9 h-9 bg-pub-on-bg text-pub-bg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-95">
-                    <i data-lucide="clapperboard" class="w-4 h-4"></i>
+                    <x-ui.icon name="clapperboard" class="w-4 h-4" />
                 </span>
                 <span class="font-display text-[26px] leading-none tracking-wide uppercase text-pub-on-bg">{{ $siteName }}</span>
             </a>
@@ -75,7 +78,7 @@
                 <a href="{{ $isHomeRoute ? '#contact' : route('public.home') . '#contact' }}"
                    class="hidden sm:inline-flex items-center gap-2 px-5 min-h-[40px] bg-pub-on-bg hover:opacity-90 text-pub-bg text-[13px] font-semibold uppercase tracking-wide transition-[opacity,transform] link-arrow-shift">
                     <span>Contact</span>
-                    <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                    <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                 </a>
 
                 <button type="button"
@@ -83,8 +86,8 @@
                         aria-label="Toggle site navigation"
                         :aria-expanded="navOpen.toString()"
                         class="lg:hidden inline-flex items-center justify-center w-10 h-10 bg-pub-on-bg text-pub-bg transition-transform active:scale-95">
-                    <i data-lucide="menu" class="w-5 h-5" x-show="!navOpen"></i>
-                    <i data-lucide="x" class="w-5 h-5" x-show="navOpen" x-cloak></i>
+                    <x-ui.icon name="menu" class="w-5 h-5" x-show="!navOpen" />
+                    <x-ui.icon name="x" class="w-5 h-5" x-show="navOpen" x-cloak />
                 </button>
             </div>
         </div>
@@ -173,7 +176,7 @@
                 <div class="md:col-span-3 flex flex-col justify-between items-start md:items-end gap-4">
                     <a href="#top" @click.prevent="window.scrollTo({ top: 0, behavior: 'smooth' })" class="inline-flex items-center gap-2 px-4 py-2.5 border border-white/20 hover:border-[#F5F500] text-[12px] font-semibold uppercase tracking-wide text-white/85 hover:text-[#F5F500] transition-colors">
                         <span>Back to top</span>
-                        <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
+                        <x-ui.icon name="arrow-up" class="w-3.5 h-3.5" />
                     </a>
                 </div>
             </div>

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Models\Content;
 use App\Models\PublishingJob;
 use App\Models\SocialAccount;
 use App\Models\SystemSetting;
@@ -11,6 +12,7 @@ use App\Services\Social\PublishingManager;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 
 class PublishingQueueController extends Controller
@@ -29,11 +31,11 @@ class PublishingQueueController extends Controller
 
         $query = PublishingJob::with(['content.author', 'content.media', 'socialAccount'])
             ->whereHas('content')
-            ->whereIn('status', ['queued', 'processing', 'scheduled'])
+            ->whereIn('status', ['queued', 'processing', 'scheduled', 'manual_action_required'])
             ->orderBy('scheduled_at')
             ->orderBy('id');
 
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
         }
 
@@ -79,7 +81,7 @@ class PublishingQueueController extends Controller
         $query = PublishingJob::with(['content.author', 'content.media', 'socialAccount'])
             ->whereHas('content')
             ->where(function ($q) use ($trackedIds) {
-                $q->whereIn('status', ['queued', 'processing', 'scheduled']);
+                $q->whereIn('status', ['queued', 'processing', 'scheduled', 'manual_action_required']);
                 if ($trackedIds->isNotEmpty()) {
                     $q->orWhereIn('id', $trackedIds->all());
                 }
@@ -88,7 +90,7 @@ class PublishingQueueController extends Controller
             ->orderBy('id')
             ->limit(50);
 
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
         }
 
@@ -114,19 +116,19 @@ class PublishingQueueController extends Controller
         $user = auth()->user();
         $job->loadMissing(['content.author', 'content.media', 'socialAccount']);
 
-        if (!$this->canOperateOnJob($user, $job)) {
+        if (! $this->canOperateOnJob($user, $job)) {
             abort(403, 'You are not authorized to process this publishing job.');
         }
 
         $force = $request->boolean('force');
-        if ($force && !$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if ($force && ! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Only administrators can dispatch scheduled broadcasts early.');
         }
 
         $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
 
-        if ($job->status === 'scheduled' && $job->scheduled_at && $job->scheduled_at->isFuture() && !$force) {
-            $msg = 'Scheduled for ' . $job->scheduled_at->copy()->timezone($workspaceTz)->format('M d, Y h:i A T') . '.';
+        if ($job->status === 'scheduled' && $job->scheduled_at && $job->scheduled_at->isFuture() && ! $force) {
+            $msg = 'Scheduled for '.$job->scheduled_at->copy()->timezone($workspaceTz)->format('M d, Y h:i A T').'.';
             if ($request->wantsJson() || $request->expectsJson()) {
                 return response()->json([
                     'success' => false,
@@ -147,20 +149,20 @@ class PublishingQueueController extends Controller
         $result = $this->publishingManager->executeJob($job);
         $fresh = $job->fresh(['content.author', 'content.media', 'socialAccount']) ?? $job;
 
-        if (!($result['skipped'] ?? false)) {
+        if (! ($result['skipped'] ?? false)) {
             ActivityLog::create([
                 'user_id' => $user->id,
                 'event' => 'publishing_job_processed',
                 'description' => ($result['success'] ?? false)
                     ? "Published job #{$fresh->id} to {$fresh->platform_slug}."
-                    : "Attempt #{$fresh->attempts} failed for job #{$fresh->id} ({$fresh->platform_slug}): " . ($fresh->error_message ?? 'Unknown error'),
+                    : "Attempt #{$fresh->attempts} failed for job #{$fresh->id} ({$fresh->platform_slug}): ".($fresh->error_message ?? 'Unknown error'),
                 'subject_type' => PublishingJob::class,
                 'subject_id' => $fresh->id,
             ]);
         }
 
         $message = ($result['success'] ?? false)
-            ? "Published '" . ($fresh->content?->title ?? 'Post') . "' to " . ucfirst($fresh->platform_slug) . '.'
+            ? "Published '".($fresh->content?->title ?? 'Post')."' to ".ucfirst($fresh->platform_slug).'.'
             : ($result['error'] ?? $fresh->error_message ?? 'Publishing attempt did not succeed.');
 
         if ($request->wantsJson() || $request->expectsJson()) {
@@ -194,7 +196,7 @@ class PublishingQueueController extends Controller
             ->orderBy('id')
             ->limit(10);
 
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $dueQuery->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
         }
 
@@ -209,7 +211,7 @@ class PublishingQueueController extends Controller
             }
 
             $res = $this->publishingManager->executeJob($job);
-            if (!($res['skipped'] ?? false)) {
+            if (! ($res['skipped'] ?? false)) {
                 if ($res['success'] ?? false) {
                     $succeeded++;
                 } else {
@@ -223,7 +225,7 @@ class PublishingQueueController extends Controller
 
         $message = ($succeeded + $failed) === 0
             ? 'No due queued jobs needed execution.'
-            : "Processed " . ($succeeded + $failed) . " job(s): {$succeeded} published, {$failed} failed.";
+            : 'Processed '.($succeeded + $failed)." job(s): {$succeeded} published, {$failed} failed.";
 
         if ($request->wantsJson() || $request->expectsJson()) {
             return response()->json([
@@ -249,12 +251,21 @@ class PublishingQueueController extends Controller
             ->where('status', 'published')
             ->latest('published_at');
 
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $query->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
         }
 
         if ($platform = $request->string('platform')->trim()->value()) {
             $query->where('platform_slug', $platform);
+        }
+
+        if ($contentType = $request->string('content_type')->trim()->value()) {
+            $query->whereHas('content', fn ($q) => $q->where('content_type', $contentType));
+        }
+
+        if ($search = $request->string('search')->trim()->value()) {
+            $query->whereHas('content', fn ($q) => $q->where('title', 'like', "%{$search}%")
+                ->orWhere('default_caption', 'like', "%{$search}%"));
         }
 
         $publishedJobs = $query->paginate(15)->withQueryString();
@@ -264,7 +275,7 @@ class PublishingQueueController extends Controller
 
     public function failed(Request $request): View
     {
-        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Failed publishing diagnostics are restricted to administrators.');
         }
 
@@ -285,7 +296,7 @@ class PublishingQueueController extends Controller
 
     public function retry(PublishingJob $job): RedirectResponse
     {
-        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Creators are not authorized to retry publishing jobs.');
         }
 
@@ -306,7 +317,7 @@ class PublishingQueueController extends Controller
 
     public function cancel(PublishingJob $job): RedirectResponse
     {
-        if (!auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! auth()->user()->hasAnyRole(['Super Admin', 'Admin'])) {
             abort(403, 'Creators are not authorized to cancel publishing jobs.');
         }
 
@@ -325,9 +336,140 @@ class PublishingQueueController extends Controller
         return back()->with($result['success'] ? 'success' : 'error', $result['message']);
     }
 
+    public function completeManual(Request $request, PublishingJob $job): JsonResponse|RedirectResponse
+    {
+        $user = auth()->user();
+        $job->loadMissing(['content', 'socialAccount']);
+
+        if (! $this->canOperateOnJob($user, $job)) {
+            abort(403, 'You are not authorized to confirm manual publication for this job.');
+        }
+
+        $validated = $request->validate([
+            'external_post_url' => ['nullable', 'url:http,https', 'max:500'],
+            'notes' => ['nullable', 'string', 'max:400'],
+        ]);
+
+        $workspaceTz = (string) SystemSetting::get('app_timezone', 'Asia/Kolkata');
+        $result = $this->publishingManager->completeManualJob(
+            $job,
+            $user,
+            $validated['external_post_url'] ?? null,
+            $validated['notes'] ?? null
+        );
+
+        $fresh = $job->fresh(['content.author', 'content.media', 'socialAccount']) ?? $job;
+
+        if ($request->wantsJson() || $request->expectsJson()) {
+            return response()->json([
+                'success' => (bool) ($result['success'] ?? false),
+                'message' => $result['message'] ?? 'Manual status confirmed.',
+                'job' => $this->serializeQueueJob($fresh, $workspaceTz, $user),
+                'stats' => $this->buildQueueStats($user),
+            ], ($result['success'] ?? false) ? 200 : 422);
+        }
+
+        return back()->with(($result['success'] ?? false) ? 'success' : 'error', $result['message'] ?? 'Updated.');
+    }
+
+    public function bulkAction(Request $request): RedirectResponse
+    {
+        $user = auth()->user();
+
+        $validated = $request->validate([
+            'action' => ['required', 'in:process,retry,cancel,duplicate'],
+            'job_ids' => ['required', 'array', 'min:1'],
+            'job_ids.*' => ['integer', 'exists:publishing_jobs,id'],
+        ]);
+
+        $action = $validated['action'];
+        $jobs = PublishingJob::with(['content.media', 'socialAccount'])
+            ->whereIn('id', $validated['job_ids'])
+            ->get();
+
+        $processed = 0;
+        $skipped = 0;
+
+        if ($action === 'duplicate') {
+            if (! $user->can('content.create')) {
+                abort(403, 'You are not authorized to duplicate posts.');
+            }
+            $contentIds = $jobs->pluck('content_id')->filter()->unique();
+            $contents = Content::with('media')->whereIn('id', $contentIds)->get();
+            foreach ($contents as $src) {
+                $copy = $src->replicate(['status', 'scheduled_at', 'approved_by', 'approved_at', 'published_at']);
+                $copy->user_id = $user->id;
+                $copy->title = Str::limit(($src->title ?: 'Post').' (Copy)', 240);
+                $copy->status = 'draft';
+                $copy->save();
+                foreach ($src->media as $idx => $m) {
+                    $copy->media()->attach($m->id, ['sort_order' => $m->pivot->sort_order ?? $idx]);
+                    $m->increment('usage_count');
+                }
+                $processed++;
+            }
+
+            return redirect()->route('content.drafts')->with('success', "Created {$processed} draft copy(ies) in Drafts.");
+        }
+
+        foreach ($jobs as $job) {
+            if ($action === 'process') {
+                if (! $this->canOperateOnJob($user, $job) || ! in_array($job->status, ['queued', 'scheduled', 'failed'], true)) {
+                    $skipped++;
+
+                    continue;
+                }
+                if ($job->status === 'scheduled' && $job->scheduled_at && $job->scheduled_at->isFuture() && ! $user->hasAnyRole(['Super Admin', 'Admin'])) {
+                    $skipped++;
+
+                    continue;
+                }
+                if ($job->status === 'scheduled') {
+                    $job->update(['status' => 'queued', 'locked_at' => null]);
+                }
+                $res = $this->publishingManager->executeJob($job);
+                ($res['success'] ?? false) ? $processed++ : $skipped++;
+
+                continue;
+            }
+
+            if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
+                abort(403, 'Only Admins or Super Admins can retry or cancel publishing jobs in bulk.');
+            }
+
+            if ($action === 'retry') {
+                $res = $this->publishingManager->retryJob($job);
+                ($res['success'] ?? false) ? $processed++ : $skipped++;
+            } else {
+                $res = $this->publishingManager->cancelJob($job);
+                ($res['success'] ?? false) ? $processed++ : $skipped++;
+            }
+        }
+
+        ActivityLog::create([
+            'user_id' => $user->id,
+            'event' => 'publishing_bulk_action',
+            'description' => "Applied bulk queue action '{$action}' ({$processed} succeeded, {$skipped} skipped).",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+        ]);
+
+        $label = match ($action) {
+            'process' => 'Published',
+            'retry' => 'Re-queued',
+            'cancel' => 'Cancelled',
+        };
+        $msg = "{$label} {$processed} publishing job(s).";
+        if ($skipped > 0) {
+            $msg .= " {$skipped} job(s) skipped.";
+        }
+
+        return back()->with($processed > 0 ? 'success' : 'warning', $msg);
+    }
+
     private function canOperateOnJob(User $user, PublishingJob $job): bool
     {
-        if (!$job->content) {
+        if (! $job->content) {
             return false;
         }
 
@@ -345,13 +487,14 @@ class PublishingQueueController extends Controller
     private function buildQueueStats(User $user): array
     {
         $base = PublishingJob::query()->whereHas('content');
-        if (!$user->hasAnyRole(['Super Admin', 'Admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin'])) {
             $base->whereHas('content', fn ($q) => $q->where('user_id', $user->id));
         }
 
         $queued = (clone $base)->where('status', 'queued')->count();
         $processing = (clone $base)->where('status', 'processing')->count();
         $scheduled = (clone $base)->where('status', 'scheduled')->count();
+        $manualPending = (clone $base)->where('status', 'manual_action_required')->count();
         $due = (clone $base)
             ->where(function ($q) {
                 $q->where('status', 'queued')
@@ -366,6 +509,7 @@ class PublishingQueueController extends Controller
             'queued' => $queued,
             'processing' => $processing,
             'scheduled' => $scheduled,
+            'manual_pending' => $manualPending,
             'due' => $due,
         ];
     }
@@ -387,7 +531,7 @@ class PublishingQueueController extends Controller
         $mediaCount = $job->content?->media?->count() ?? 0;
         $firstMedia = $job->content?->media?->first();
         $hasVideo = $firstMedia?->is_video ?? false;
-        $isDue = !$job->scheduled_at || $job->scheduled_at->lte(now());
+        $isDue = ! $job->scheduled_at || $job->scheduled_at->lte(now());
 
         $scheduledLabel = $job->scheduled_at
             ? $job->scheduled_at->copy()->timezone($workspaceTz)->format('M d, Y • h:i A')
@@ -398,7 +542,8 @@ class PublishingQueueController extends Controller
             : null;
 
         [$progressPercent, $stageLabel] = match ($job->status) {
-            'published' => [100, "Published live to {$platformLabel}" . ($publishedLabel ? " ({$publishedLabel})" : '')],
+            'published' => [100, "Published live to {$platformLabel}".($publishedLabel ? " ({$publishedLabel})" : '')],
+            'manual_action_required' => [65, 'Manual action required — open publishing kit to post & confirm'],
             'failed' => [100, "Failed after {$job->attempts}/{$job->max_attempts} attempt(s)"],
             'cancelled' => [0, 'Cancelled'],
             'processing' => [
@@ -443,6 +588,24 @@ class PublishingQueueController extends Controller
                 : ($user->hasRole('Admin') ? route('social.accounts') : null);
         }
 
+        $captionCopy = '';
+        $hashtagsCopy = '';
+        if ($job->content && $job->socialAccount) {
+            $captionCopy = $job->content->getEffectiveCaptionForAccount($job->socialAccount);
+            $hashtagsCopy = $job->content->getEffectiveHashtagsForAccount($job->socialAccount);
+        } elseif ($job->content) {
+            $captionCopy = $job->content->getEffectiveCaption($job->platform_slug);
+            $hashtagsCopy = $job->content->getEffectiveHashtags($job->platform_slug);
+        }
+
+        $mediaItems = $job->content?->media?->map(fn ($m) => [
+            'id' => $m->id,
+            'name' => $m->original_name,
+            'url' => $m->url,
+            'thumbnail_url' => $m->thumbnail_url,
+            'is_video' => (bool) $m->is_video,
+        ])->values()->all() ?? [];
+
         return [
             'id' => $job->id,
             'title' => $job->content?->title ?? 'Untitled post',
@@ -451,6 +614,11 @@ class PublishingQueueController extends Controller
             'account_username' => $job->socialAccount?->account_username ?? '',
             'platform_slug' => $job->platform_slug,
             'platform_label' => $platformLabel,
+            'delivery_mode' => $job->delivery_mode ?? 'api',
+            'intended_format' => $job->intended_format,
+            'manual_instructions' => $job->manual_instructions,
+            'caption_copy' => trim($captionCopy.($hashtagsCopy !== '' ? "\n\n".$hashtagsCopy : '')),
+            'media_items' => $mediaItems,
             'status' => $job->status,
             'attempts' => (int) $job->attempts,
             'max_attempts' => max(1, (int) $job->max_attempts),
@@ -467,12 +635,14 @@ class PublishingQueueController extends Controller
             'external_post_url' => $safeExternalUrl,
             'progress_percent' => $progressPercent,
             'stage_label' => $stageLabel,
-            'can_cancel' => $user->hasAnyRole(['Super Admin', 'Admin']) && in_array($job->status, ['scheduled', 'queued'], true),
+            'can_cancel' => $user->hasAnyRole(['Super Admin', 'Admin']) && in_array($job->status, ['scheduled', 'queued', 'manual_action_required'], true),
             'can_run' => $this->canOperateOnJob($user, $job) && in_array($job->status, ['queued', 'scheduled', 'failed'], true),
+            'can_complete_manual' => $this->canOperateOnJob($user, $job) && ($job->delivery_mode === 'manual' || $job->status === 'manual_action_required') && ! in_array($job->status, ['published', 'cancelled'], true),
             'is_admin' => $user->hasAnyRole(['Super Admin', 'Admin']),
             'process_url' => route('publishing.process', $job),
             'cancel_url' => route('publishing.cancel', $job),
             'retry_url' => route('publishing.retry', $job),
+            'complete_manual_url' => route('publishing.complete-manual', $job),
         ];
     }
 }

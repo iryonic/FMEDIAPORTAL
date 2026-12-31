@@ -135,14 +135,14 @@
                            @click.prevent="document.getElementById('services')?.scrollIntoView({ behavior: 'smooth' })"
                            class="inline-flex items-center gap-2.5 px-6 min-h-[48px] bg-pub-on-bg hover:opacity-90 text-pub-bg text-[14px] font-semibold uppercase tracking-wide transition-[opacity,transform] link-arrow-shift">
                             <span>{{ $site['site_hero_cta_primary'] }}</span>
-                            <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                            <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                         </a>
 
                         @if($heroVideoPayload)
                             <button type="button"
                                     @click="openVideo(heroVideo)"
                                     class="inline-flex items-center gap-2.5 px-6 min-h-[48px] bg-[#FFFFFF] hover:bg-[#F5F5F0] text-[#080808] border border-[#080808] text-[14px] font-semibold uppercase tracking-wide transition-colors">
-                                <i data-lucide="play" class="w-4 h-4"></i>
+                                <x-ui.icon name="play" class="w-4 h-4" />
                                 <span>{{ $site['site_hero_cta_secondary'] }}</span>
                             </button>
                         @else
@@ -184,8 +184,8 @@
                                     @click="toggleHeroSound()"
                                     :title="heroNoAudio ? 'This video file does not contain an audio track' : (heroMuted ? 'Click to unmute video audio' : 'Click to mute video audio')"
                                     class="inline-flex items-center gap-2 px-3.5 py-2 bg-[#080808]/85 hover:bg-[#080808] text-[#F5F500] text-[12px] font-semibold uppercase tracking-wide backdrop-blur-xs transition-colors">
-                                <i data-lucide="volume-x" class="w-3.5 h-3.5" x-show="heroMuted || heroNoAudio"></i>
-                                <i data-lucide="volume-2" class="w-3.5 h-3.5" x-show="!heroMuted && !heroNoAudio" x-cloak></i>
+                                <x-ui.icon name="volume-x" class="w-3.5 h-3.5" x-show="heroMuted || heroNoAudio" />
+                                <x-ui.icon name="volume-2" class="w-3.5 h-3.5" x-show="!heroMuted && !heroNoAudio" x-cloak />
                                 <span x-text="heroNoAudio ? 'Silent Clip (No Audio)' : (heroMuted ? 'Sound Off' : 'Sound On')">Sound Off</span>
                             </button>
                         </div>
@@ -296,7 +296,7 @@
                         </p>
                         <a href="{{ $svcLink }}" class="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wide text-[#080808] pt-1 link-arrow-shift">
                             <span>{{ $service['cta_label'] ?: 'Explore' }}</span>
-                            <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                            <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                         </a>
                     </div>
                 </div>
@@ -322,7 +322,7 @@
 
                 <a href="{{ route('public.work') }}" data-reveal="slide-left" class="inline-flex items-center gap-2 text-[14px] font-semibold uppercase tracking-wide text-[#F5F500] editorial-underline-yellow link-arrow-shift self-start sm:self-auto">
                     <span>{{ $site['site_work_section_cta'] }}</span>
-                    <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                    <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                 </a>
             </div>
 
@@ -378,7 +378,7 @@
                     <h3 class="font-display text-[40px] sm:text-[52px] leading-none uppercase text-white" data-reveal="up">{{ $site['site_videos_section_title'] }}</h3>
                     <a href="{{ route('public.videos') }}" class="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wide text-[#F5F500] editorial-underline-yellow link-arrow-shift">
                         <span>{{ $site['site_videos_section_cta'] }}</span>
-                        <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                        <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                     </a>
                 </div>
 
@@ -406,7 +406,7 @@
 
                             <span class="absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/5 transition-colors">
                                 <span class="w-12 h-12 bg-pub-bg text-pub-on-bg border border-white/15 flex items-center justify-center transition-transform duration-300 group-hover:scale-110">
-                                    <i data-lucide="play" class="w-5 h-5 ml-0.5"></i>
+                                    <x-ui.icon name="play" class="w-5 h-5 ml-0.5" />
                                 </span>
                             </span>
                         </button>
@@ -522,10 +522,10 @@
 
                     <div class="flex items-center gap-3 pt-2">
                         <button type="button" @click="prevSlide()" aria-label="Previous highlight" class="w-11 h-11 bg-pub-bg hover:bg-white text-pub-on-bg hover:text-[#080808] border border-white/15 flex items-center justify-center transition-colors">
-                            <i data-lucide="arrow-left" class="w-5 h-5"></i>
+                            <x-ui.icon name="arrow-left" class="w-5 h-5" />
                         </button>
                         <button type="button" @click="nextSlide()" aria-label="Next highlight" class="w-11 h-11 bg-pub-bg hover:bg-white text-pub-on-bg hover:text-[#080808] border border-white/15 flex items-center justify-center transition-colors">
-                            <i data-lucide="arrow-right" class="w-5 h-5"></i>
+                            <x-ui.icon name="arrow-right" class="w-5 h-5" />
                         </button>
                     </div>
                 </div>
@@ -561,18 +561,26 @@
             ->values();
         $showStudioTeam = ($site['site_studio_show_team'] ?? '1') !== '0';
         $showStudioJournal = ($site['site_studio_show_journal'] ?? '1') !== '0';
+        $teamAvatarByName = $teamMembers->mapWithKeys(fn ($member) => [
+            mb_strtolower(trim((string) $member->name)) => $member->local_avatar_url,
+        ]);
         $resolvedTeamRows = $studioCustomMembers->isNotEmpty()
-            ? $studioCustomMembers->map(fn ($m) => [
-                'name' => $m['name'],
-                'role' => $m['role'] ?: 'Editorial Contributor',
-                'avatar_url' => filled($m['avatar_url'] ?? '')
+            ? $studioCustomMembers->map(function ($m) use ($teamAvatarByName) {
+                $customAvatar = filled($m['avatar_url'] ?? '')
                     ? \App\Services\SiteContentManager::normalizeLocalMediaUrl($m['avatar_url'])
-                    : null,
-            ])
-            : $teamMembers->take(3)->map(fn ($member) => [
+                    : null;
+                $matchedAvatar = $teamAvatarByName->get(mb_strtolower(trim((string) ($m['name'] ?? ''))));
+
+                return [
+                    'name' => $m['name'],
+                    'role' => $m['role'] ?: 'Editorial Contributor',
+                    'avatar_url' => $customAvatar ?: $matchedAvatar,
+                ];
+            })
+            : $teamMembers->take(4)->map(fn ($member) => [
                 'name' => $member->name,
                 'role' => $member->role_title ?: 'Editorial Producer',
-                'avatar_url' => $member->avatar_url,
+                'avatar_url' => $member->local_avatar_url,
             ]);
     @endphp
     <section id="studio" class="bg-pub-bg text-pub-on-bg pt-8 sm:pt-14 pb-24 sm:pb-32">
@@ -611,7 +619,7 @@
                             <a href="{{ $studioCtaSafeUrl }}"
                                class="inline-flex items-center gap-2 px-5 min-h-[42px] bg-pub-on-bg hover:opacity-90 text-pub-bg text-[13px] font-semibold uppercase tracking-wide transition-[opacity,transform] link-arrow-shift">
                                 <span>{{ $site['site_studio_cta_label'] }}</span>
-                                <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                                <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                             </a>
                         </div>
                     @endif
@@ -663,10 +671,10 @@
                             @foreach($resolvedTeamRows as $member)
                             <div class="flex items-center gap-3.5 pt-3 border-t border-[#E5E5E0] first:border-t-0 first:pt-0">
                                 @if(!empty($member['avatar_url']))
-                                    <img src="{{ $member['avatar_url'] }}" alt="{{ $member['name'] }}" class="w-10 h-10 rounded-full object-cover border border-[#080808]/15 shrink-0">
+                                    <img src="{{ $member['avatar_url'] }}" alt="{{ $member['name'] }}" loading="lazy" class="w-10 h-10 rounded-full object-cover object-center bg-[#080808]/5 border border-[#080808]/15 shrink-0">
                                 @else
                                     <span class="w-10 h-10 rounded-full bg-[#080808] text-[#F5F500] font-display text-[18px] flex items-center justify-center shrink-0">
-                                        {{ strtoupper(substr($member['name'], 0, 1)) }}
+                                        {{ mb_strtoupper(mb_substr(trim($member['name']), 0, 1)) }}
                                     </span>
                                 @endif
                                 <div class="min-w-0">
@@ -776,14 +784,14 @@
                     <a href="mailto:{{ $companyEmail }}"
                        class="inline-flex items-center gap-3 px-7 min-h-[54px] bg-pub-on-bg hover:opacity-90 text-pub-bg text-[14px] font-semibold uppercase tracking-wide transition-[opacity,transform] link-arrow-shift">
                         <span>{{ $companyEmail }}</span>
-                        <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                        <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
                     </a>
 
                     <button type="button"
                             @click="copyContactEmail()"
                             class="inline-flex items-center gap-2 px-5 min-h-[54px] bg-[#FFFFFF] hover:bg-[#F5F5F0] text-[#080808] border border-[#080808] text-[13px] font-semibold uppercase tracking-wide transition-colors">
-                        <i data-lucide="copy" class="w-4 h-4" x-show="!emailCopied"></i>
-                        <i data-lucide="check" class="w-4 h-4" x-show="emailCopied" x-cloak></i>
+                        <x-ui.icon name="copy" class="w-4 h-4" x-show="!emailCopied" />
+                        <x-ui.icon name="check" class="w-4 h-4" x-show="emailCopied" x-cloak />
                         <span x-text="emailCopied ? 'Copied' : 'Copy Email'">Copy Email</span>
                     </button>
                 </div>

@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Council Report — FmPortal Admin Panel Audit (2026-12-29)</title>
+<style>
+  :root {
+    --bg: #f8f9fc;
+    --surface: #ffffff;
+    --surface-soft: #f3f4f8;
+    --border: #e4e6ef;
+    --text: #18181f;
+    --text-muted: #5a5f72;
+    --indigo: #4000f9;
+    --indigo-soft: #f1edff;
+    --emerald: #0c7a56;
+    --emerald-soft: #e8f8f1;
+    --amber: #965b08;
+    --amber-soft: #fff5df;
+    --rose: #c22d4e;
+    --rose-soft: #fff0f3;
+    --blue: #1b5da3;
+    --blue-soft: #eaf4ff;
+    --slate: #475569;
+    --slate-soft: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.58;
+    font-size: 15px;
+    padding: 32px 20px 64px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 22px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 26px;
+  }
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 26px 28px;
+  }
+  .eyebrow {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--indigo);
+    background: var(--indigo-soft);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.25; letter-spacing: -0.02em; font-weight: 700; }
+  h2 { margin: 0 0 12px; font-size: 18px; line-height: 1.3; letter-spacing: -0.01em; font-weight: 700; }
+  h3 { margin: 18px 0 8px; font-size: 15.5px; line-height: 1.35; font-weight: 600; }
+  p { margin: 0 0 10px; color: var(--text-muted); }
+  p strong, li strong { color: var(--text); font-weight: 600; }
+  ul, ol { margin: 6px 0 14px; padding-left: 20px; color: var(--text-muted); }
+  li { margin-bottom: 6px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: var(--text);
+  }
+  .q-box {
+    margin-top: 12px;
+    padding: 14px 16px;
+    background: var(--surface-soft);
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 14px;
+  }
+  .first-action {
+    border: 1px solid #d4c6ff;
+    background: #f9f7ff;
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 20px;
+  }
+  .first-action .badge {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #fff;
+    background: var(--indigo);
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-bottom: 8px;
+  }
+  .first-action p { color: var(--text); margin-bottom: 6px; }
+  .section-split {
+    border-top: 1px solid var(--border);
+    padding-top: 18px;
+    margin-top: 18px;
+  }
+  .wave-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .wave {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 16px;
+  }
+  .wave-tag {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--indigo);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    display: block;
+    margin-bottom: 4px;
+  }
+  .wave h4 { margin: 0 0 8px; font-size: 14.5px; color: var(--text); }
+  .wave ul { margin: 0; padding-left: 17px; font-size: 13.5px; }
+  .matrix-wrap { overflow-x: auto; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 680px; }
+  th, td { padding: 10px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); background: var(--surface-soft); }
+  .pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .pill-agree { background: var(--emerald-soft); color: var(--emerald); }
+  .pill-warn { background: var(--amber-soft); color: var(--amber); }
+  .pill-clash { background: var(--rose-soft); color: var(--rose); }
+  .pill-blue { background: var(--blue-soft); color: var(--blue); }
+  .pill-slate { background: var(--slate-soft); color: var(--slate); }
+  details {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: var(--surface);
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  details:last-child { margin-bottom: 0; }
+  summary {
+    padding: 14px 18px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14.5px;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--surface);
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--surface-soft); }
+  summary .sub { font-weight: 500; font-size: 12px; color: var(--text-muted); }
+  .detail-body {
+    padding: 14px 18px 18px;
+    border-top: 1px solid var(--border);
+    background: #fcfcfd;
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+  .detail-body p:last-child, .detail-body ul:last-child { margin-bottom: 0; }
+  .advisor-badge { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; margin-right: 8px; }
+  .adv-contrarian { background: var(--rose-soft); color: var(--rose); }
+  .adv-first { background: var(--blue-soft); color: var(--blue); }
+  .adv-expand { background: var(--indigo-soft); color: var(--indigo); }
+  .adv-outsider { background: var(--amber-soft); color: var(--amber); }
+  .adv-executor { background: var(--emerald-soft); color: var(--emerald); }
+  footer {
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    padding-top: 8px;
+  }
+  @media (max-width: 640px) {
+    body { padding: 16px 12px 48px; }
+    .card, .hero { padding: 18px; }
+    h1 { font-size: 21px; }
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="hero">
+    <span class="eyebrow">LLM Council Briefing &middot; Admin Panel Deep Audit</span>
+    <h1>FmPortal Backend Admin Panel: UI/UX, Performance &amp; Playful Evolution Verdict</h1>
+    <p>Synthesized from 5 independent advisor audits, anonymized peer review (A–E), and verified codebase telemetry across <code>layouts/app.blade.php</code>, <code>DashboardController.php</code>, 32 <code>&lt;x-ui.*&gt;</code> primitives, <code>app.css</code>, <code>app.js</code>, and 30+ admin views.</p>
+    <div class="q-box">
+      <strong>Question Brought to the Council:</strong> What are all the potential UI/UX inconsistencies, functional limitations, and performance bottlenecks across every page, section, and component of the backend admin panel—and how should it evolve to feel playful ("a little funky"), effortless, less text-heavy, equipped with modern visual assets, and powered by industry-grade macro and micro animations?
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>Chairman’s Verdict</h2>
+
+    <div class="first-action">
+      <span class="badge">The One Thing to Do First</span>
+      <p><strong>Strip the per-request shell query and render-lock bottleneck in <code>resources/views/layouts/app.blade.php</code>, <code>DashboardController</code>, and <code>html:not(.ui-ready)</code> before writing a single line of animation or visual code.</strong></p>
+      <p style="color: var(--text-muted); font-size: 13.5px; margin-bottom: 0;">Move <code>SiteContentManager::all()</code> and the ~5 uncached Eloquent count queries out of <code>layouts/app.blade.php</code> into a write-invalidated <code>Cache::remember</code> View Composer, collapse <code>DashboardController::superAdminDashboard()</code>’s 14-query 7-day loop into one <code>GROUP BY DATE</code> query, and remove the global 2-frame transition lock <code>html:not(.ui-ready) *</code> in <code>app.css</code> / <code>app.js</code>.</p>
+    </div>
+
+    <h3>Where the Council Agrees</h3>
+    <ul>
+      <li><strong>The portal is bottlenecked before animations even run:</strong> <code>layouts/app.blade.php</code> (1,414 lines) runs ~5 uncached queries + <code>SiteContentManager::all()</code> on every request; <code>DashboardController</code> runs 25+ queries; <code>app.css</code> (191 KB compiled) mixes marketing and admin CSS; <code>app.js</code> (102 KB) bundles 281 runtime Lucide icons with manual <code>initLucide()</code> swaps; Vite emits 16 Bunny font assets; ApexCharts builds a ~955 KB chunk; <code>media/index.blade.php</code> puts raw <code>&lt;video preload="metadata"&gt;</code> tags on grid cards; <code>publishing/queue.blade.php</code> uses fixed <code>setInterval</code> polling; and <code>StudioMotion</code> causes forced reflows (<code>offsetLeft</code>/<code>offsetWidth</code>/<code>offsetWidth</code> reads).</li>
+      <li><strong>Broken functional promises undermine surface polish:</strong> <code>content/composer.blade.php</code> (2,637 lines; ~1,052 inline JS) lacks <code>localStorage</code> autosave even though <code>manage/blogs/form.blade.php</code> already has it; Composer’s video trim slider saves metadata without rendering a trimmed file; and <code>/settings/*</code> saves reload the entire page.</li>
+      <li><strong>Component &amp; dark-mode split-brain:</strong> All 32 <code>&lt;x-ui.*&gt;</code> primitives lack native <code>dark:</code> Tailwind v4 utilities, relying on fragile CSS override bridges beside hardcoded hex shades, sub-24px links (<code>/settings/system</code>), skipped headings, and nested bordered boxes.</li>
+      <li><strong>Instructional prose bloat:</strong> ~57 explanatory <code>&lt;p&gt;</code> blocks across <code>composer.blade.php</code> (17), <code>_previews.blade.php</code> (15), and <code>manage/blogs/form.blade.php</code> (25) attempt to compensate for weak visual affordances in uniform white-lavender boxes with zero spot illustrations.</li>
+    </ul>
+
+    <div class="section-split">
+      <h3>Where the Council Clashes</h3>
+      <ul>
+        <li><strong>Sequencing vs. Visual-First Playfulness:</strong> The Contrarian warns that adding playful visuals before fixing queries and broken trim/autosave polishes a buggy machine; Expansionist/Outsider argue spot art and micro-interactions are <em>how</em> you eliminate the 57 prose blocks. <em>Ruling: Fix speed and trust gates first, then replace prose with spot art and stateful motion.</em></li>
+        <li><strong>Stay on Blade/Alpine vs. Framework Rewrite:</strong> First Principles proposes Inertia/Livewire/Turbo and Expansionist pushes WebSockets + multi-theme engines; Executor argues against risky rewrites of 2,637-line Blade files. <em>Ruling: Stay on Laravel 13 + Blade + Alpine.js + Tailwind v4, use native CSS <code>@view-transition</code> + visibility-gated backoff polling, and extract inline JS into Vite modules.</em></li>
+        <li><strong>Video Trimming &amp; Tooltips:</strong> Never ship fake metadata trimming (hide/gate behind FFmpeg queue availability) and do <em>not</em> bury critical 57-paragraph warnings inside hover-only <code>&lt;x-ui.tooltip&gt;</code> (invisible on mobile below <code>sm:</code>).</li>
+      </ul>
+    </div>
+
+    <div class="section-split">
+      <h3>Blind Spots Caught in Peer Review &amp; Repo Check</h3>
+      <ul>
+        <li><strong>Role views exist, ergonomics don’t:</strong> <code>DashboardController</code> already splits <code>super-admin</code>, <code>admin</code>, and <code>creator</code> blades and <code>app.blade.php</code> has <code>Ctrl/Cmd+K</code> search, yet all three personas share identical visual chrome rather than Creator-playground vs. Admin-triage vs. Super Admin precision styling.</li>
+        <li><strong>Reduced-motion gap for new tech:</strong> CSS <code>@media (prefers-reduced-motion: reduce)</code> already exists, but new <code>.lottie</code> players, WAAPI springs, and <code>@view-transition</code> rules require a unified JS/CSS <code>MotionPrefs</code> guard.</li>
+        <li><strong>XAMPP / PHP-FPM constraints &amp; test gates:</strong> Persistent SSE/WebSockets or sync FFmpeg jobs can starve PHP workers; feature tests (<code>ViewRenderingTest</code>, <code>ContentManagementTest</code>) must gate every refactor.</li>
+      </ul>
+    </div>
+
+    <div class="section-split">
+      <h3>Recommended Execution Roadmap (4 Waves)</h3>
+      <div class="wave-grid">
+        <div class="wave">
+          <span class="wave-tag">Wave 0 &middot; Day 1</span>
+          <h4>Regression Gate</h4>
+          <ul>
+            <li>Extend <code>ViewRenderingTest</code> &amp; <code>ContentManagementTest</code> to lock Composer payloads, role gates, and routes before splitting monoliths.</li>
+          </ul>
+        </div>
+        <div class="wave">
+          <span class="wave-tag">Wave 1 &middot; Days 1–3</span>
+          <h4>Speed &amp; Asset Baseline</h4>
+          <ul>
+            <li>Cache shell queries via View Composer + collapse 14-query dashboard loop into 1 <code>GROUP BY</code> query.</li>
+            <li>Split <code>public.css</code> / <code>admin.css</code>; trim 16 Bunny fonts to variable <code>.woff2</code>.</li>
+            <li>Swap runtime Lucide JS for static Blade SVG icons; replace <code>&lt;video preload="metadata"&gt;</code> cards with thumbnails.</li>
+          </ul>
+        </div>
+        <div class="wave">
+          <span class="wave-tag">Wave 2 &middot; Days 4–6</span>
+          <h4>Tokens &amp; Monolith Split</h4>
+          <ul>
+            <li>Add native <code>dark:</code> utilities inside all 32 <code>&lt;x-ui.*&gt;</code> components and remove CSS override bridges.</li>
+            <li>Deduplicate <code>app.blade.php</code> nav; move Composer (1,052 JS lines) &amp; Blogs (705 JS lines) inline JS into Vite modules.</li>
+            <li>Fix <code>/settings/*</code> target heights, headings, nested borders, and convert forms to async <code>fetch()</code> saves.</li>
+          </ul>
+        </div>
+        <div class="wave">
+          <span class="wave-tag">Wave 3 &amp; 4 &middot; Days 7–12</span>
+          <h4>Trust, Funky Assets &amp; Motion</h4>
+          <ul>
+            <li>Port <code>localStorage</code> autosave to Composer; gate video trim behind queued FFmpeg; use visibility-backoff queue polling.</li>
+            <li>Condense 57 <code>&lt;p&gt;</code> walls (keeping critical limits inline + tap-friendly popovers on mobile).</li>
+            <li>Add cohesive spot illustrations, <code>&lt;15 KB</code> celebration Lotties, role-tuned dashboards, CSS <code>@view-transition</code>, and <code>rAF</code>-batched GPU <code>StudioMotion</code> under unified <code>MotionPrefs</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Agreement &amp; Divergence Map</h2>
+    <p>How the five advisors converged on root bottlenecks while clashing on runtime architecture and sequencing.</p>
+    <div class="matrix-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Topic / Decision Axis</th>
+            <th>Contrarian</th>
+            <th>First Principles</th>
+            <th>Expansionist</th>
+            <th>Outsider</th>
+            <th>Executor</th>
+            <th>Council Ruling</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Fix shell/dashboard queries &amp; split bundles first</strong></td>
+            <td><span class="pill pill-agree">Strongly Agree</span></td>
+            <td><span class="pill pill-agree">Strongly Agree</span></td>
+            <td><span class="pill pill-agree">Agree</span></td>
+            <td><span class="pill pill-slate">Implicit</span></td>
+            <td><span class="pill pill-agree">Phase 1 Lead</span></td>
+            <td><span class="pill pill-blue">Do First</span></td>
+          </tr>
+          <tr>
+            <td><strong>Blade + Alpine vs. Inertia/Livewire Rewrite</strong></td>
+            <td><span class="pill pill-slate">Extract to Vite</span></td>
+            <td><span class="pill pill-clash">Persistent SPA Shell</span></td>
+            <td><span class="pill pill-warn">View Transitions + SSE</span></td>
+            <td><span class="pill pill-slate">UX Outcome Focus</span></td>
+            <td><span class="pill pill-agree">Keep Blade + Vite</span></td>
+            <td><span class="pill pill-blue">Blade + @view-transition</span></td>
+          </tr>
+          <tr>
+            <td><strong>Add Playful Spot Art, Lotties &amp; Personality</strong></td>
+            <td><span class="pill pill-warn">Wait Until Fixed</span></td>
+            <td><span class="pill pill-warn">Earn After Parity</span></td>
+            <td><span class="pill pill-agree">Core Differentiator</span></td>
+            <td><span class="pill pill-agree">Fix Empty Vibes</span></td>
+            <td><span class="pill pill-agree">Phase 3 (&lt;15 KB)</span></td>
+            <td><span class="pill pill-blue">Wave 4 After Trust</span></td>
+          </tr>
+          <tr>
+            <td><strong>Metadata-Only Video Trim Slider</strong></td>
+            <td><span class="pill pill-clash">Broken Promise</span></td>
+            <td><span class="pill pill-clash">Broken Affordance</span></td>
+            <td><span class="pill pill-warn">Back With Render</span></td>
+            <td><span class="pill pill-clash">Fix or Remove</span></td>
+            <td><span class="pill pill-agree">FFmpeg Job or Hide</span></td>
+            <td><span class="pill pill-blue">Gate / Queue FFmpeg</span></td>
+          </tr>
+          <tr>
+            <td><strong>Replacing 57 Prose Walls</strong></td>
+            <td><span class="pill pill-agree">Cut Bloat</span></td>
+            <td><span class="pill pill-warn">Fix UI Clarity First</span></td>
+            <td><span class="pill pill-agree">Visual + Spot Art</span></td>
+            <td><span class="pill pill-agree">Plain Labels + Tips</span></td>
+            <td><span class="pill pill-warn">Use Hover Tooltips</span></td>
+            <td><span class="pill pill-blue">Prune + Tap Popover</span></td>
+          </tr>
+          <tr>
+            <td><strong>Queue Live Updates (Polling vs. Sockets)</strong></td>
+            <td><span class="pill pill-warn">Stop Naive Polling</span></td>
+            <td><span class="pill pill-clash">SSE / WebSockets</span></td>
+            <td><span class="pill pill-clash">WebSockets / SSE</span></td>
+            <td><span class="pill pill-slate">No Page Flashes</span></td>
+            <td><span class="pill pill-agree">SSE or Backoff</span></td>
+            <td><span class="pill pill-blue">Visibility Backoff</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Individual Advisor Critiques</h2>
+    <p>Expand each advisor to read their unedited, independent perspective.</p>
+
+    <details>
+      <summary>
+        <span><span class="advisor-badge adv-contrarian">The Contrarian</span> "You are beautifying an architecture that punishes every interaction"</span>
+        <span class="sub">Peer label: B</span>
+      </summary>
+      <div class="detail-body">
+        <p>Slapping "funky" motion, spot illustrations, and Lottie assets onto this panel right now is a trap. You are trying to beautify an architecture that actively punishes every interaction.</p>
+        <p>First, macro animations will feel broken on a cold MPA that locks rendering for two frames via <code>html:not(.ui-ready)</code>, runs ~5 uncached queries plus <code>SiteContentManager::all()</code> on every route, and fires 25+ queries (including a 14-query loop) on the dashboard. Worse, <code>StudioMotion</code> triggers layout thrashing (<code>offsetLeft</code>/<code>offsetWidth</code> reads inside <code>MutationObserver</code>), <code>media/index.blade.php</code> embeds raw <code>&lt;video preload="metadata"&gt;</code> tags in grid cards, and <code>publishing/queue.blade.php</code> polls with <code>setInterval</code>. Layering visual flair atop a 191 KB <code>app.css</code> (bloated with marketing styles), 102 KB <code>app.js</code> (281 Lucide icons), 955 KB <code>apexcharts</code> chunk, and 16 webfonts will wreck frame rates.</p>
+        <p>Second, a reskin hides broken guarantees and split-brain plumbing:</p>
+        <ul>
+          <li><strong>Broken promises &amp; data loss:</strong> <code>content/composer.blade.php</code> (2,637 lines, 1,052 inline JS) lacks <code>localStorage</code> autosave despite the blog monolith (<code>manage/blogs/form.blade.php</code>, 1,703 lines) having it, and video trim only stores metadata without rendering a real trim.</li>
+          <li><strong>Unmaintainable UI debt:</strong> All 32 <code>&lt;x-ui.*&gt;</code> components lack <code>dark:</code> classes and depend on brute-force <code>app.css</code> overrides, mixed alongside custom inline controls, nested <code>/settings/*</code> cards, sub-24px links, skipped headings, hardcoded hex shades (<code>#89849A</code>, <code>#159B70</code>, <code>#D94763</code>, <code>#1877F2</code>), and duplicated nav in <code>layouts/app.blade.php</code>.</li>
+          <li><strong>Brittle runtime:</strong> Alpine HTML swaps leave <code>&lt;i data-lucide&gt;</code> blank without manual <code>initLucide()</code> calls, and settings forms force full reloads.</li>
+        </ul>
+        <p>Third, "playful" turns hostile for operators under deadline. Cutting the 17+15 <code>&lt;p&gt;</code> walls in Composer/previews and 25 <code>&lt;p&gt;</code> blocks in Blogs, fixing autosave and real video trimming, splitting monolith Blade/JS files, and fixing the dark-mode/component contract must happen first—otherwise you are polishing a slow, broken machine.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><span class="advisor-badge adv-first">The First Principles Thinker</span> "Three incompatible layers are jammed into one reloading MPA"</span>
+        <span class="sub">Peer label: D</span>
+      </summary>
+      <div class="detail-body">
+        <p>You’re asking how to make this admin panel playful, animated, and effortless—the wrong starting question. You’re treating a structural identity crisis with Lottie files and CSS.</p>
+        <p>Three incompatible layers are jammed into one reloading MPA: public marketing CSS, a CRUD back office (Settings, Logs, Team, CMS), and an interactive creative studio (<code>composer</code>, Media, Queue, Calendar). Every flaw stems from that mismatch:</p>
+        <ol>
+          <li><strong>Architecture fights speed and motion:</strong> <code>content/composer.blade.php</code> (2,637 lines, 1,052 inline JS) and <code>manage/blogs/form.blade.php</code> (1,703 lines, 705 inline JS) are pseudo-SPAs trapped in Blade. Every navigation wipes state, locks frames (<code>html:not(.ui-ready)</code>), fires ~5 uncached queries plus <code>SiteContentManager::all()</code>, and re-parses 191 KB mixed <code>app.css</code>, 102 KB <code>app.js</code> (281 icons), and 16 fonts. Macro transitions fail across full reloads and layout-thrashing <code>MutationObserver</code> (<code>offsetLeft</code>/<code>offsetWidth</code>) gliders.</li>
+          <li><strong>Copy bloat masks weak affordances:</strong> Composer (17 <code>&lt;p&gt;</code>), <code>_previews</code> (15), and Blogs (25) lecture users because the UI lacks stateful guidance. Cutting text while keeping metadata-only video trimming, missing Composer <code>localStorage</code> autosave, and full-reload settings creates confusion, not ease.</li>
+          <li><strong>Split-brain primitives ensure decay:</strong> 32 <code>&lt;x-ui.*&gt;</code> components lack <code>dark:</code> classes, forcing global CSS overrides beside rogue hexes (<code>#89849A</code>, <code>#159B70</code>), duplicated nav (<code>layouts/app.blade.php</code>), and broken <code>&lt;i data-lucide&gt;</code> swaps.</li>
+        </ol>
+        <p><strong>Rebuild from first principles:</strong> Separate marketing CSS from admin, load 955 KB <code>apexcharts</code> only on analytics, cache layout/dashboard queries (killing the 14-query loop), and swap <code>&lt;video preload="metadata"&gt;</code> grids for thumbnails. Move inline JS to Vite modules, adopt persistent-shell navigation (Inertia/Livewire/Turbo) for macro transitions, and swap <code>setInterval</code> polling for SSE/WebSockets. Enforce one dark-ready <code>&lt;x-ui.*&gt;</code> token system, ship real trim/autosave before cutting copy, and layer spot art plus GPU-only (<code>transform</code>/<code>opacity</code>) motion onto a fast core.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><span class="advisor-badge adv-expand">The Expansionist</span> "Turn this into a flagship Creator OS with live morphs and themes"</span>
+        <span class="sub">Peer label: A</span>
+      </summary>
+      <div class="detail-body">
+        <p>FmPortal isn’t just an admin panel needing cleanup; it is inches away from becoming a flagship <strong>Creator OS</strong> that Super Admins, Admins, and Creators genuinely love using—or even showcasing to clients.</p>
+        <p><strong>1. Turn MPA Reloads into Live Mission Control:</strong> Don’t stop at caching <code>DashboardController</code>’s 25+ queries and <code>layouts/app.blade.php</code>’s 5 per-request queries. Pair that speedup with View Transitions API macro navigation (extending your topbar theme <code>ViewTransition</code>) and WebSockets/SSE replacing <code>publishing/queue.blade.php</code>’s <code>setInterval</code> polling. Clicking a Media Library clip can morph straight into Composer with zero <code>html:not(.ui-ready)</code> 2-frame freezes and zero lost scroll state, turning Calendar, Approvals, and Queue into a real-time collaborative studio.</p>
+        <p><strong>2. Replace 57 Prose Walls with Playful Agency:</strong> Those 57 helper <code>&lt;p&gt;</code> blocks (17 in Composer, 15 in <code>_previews</code>, 25 in Blogs) plus uniform white/lavender boxes hide a massive UX upgrade. Swap prose for custom spot art, celebratory Lottie moments on publish/approvals, and visual tooltips. Elevate <code>StudioMotion</code>—you already built hold buttons, morph uploads, and toggle halos—by replacing <code>MutationObserver</code> <code>offsetLeft</code>/<code>offsetWidth</code> reads with WAAPI springs, turning <code>&lt;video preload="metadata"&gt;</code> cards into hover-scrub previews backed by real video trim rendering, and unifying <code>localStorage</code> autosave across Composer, Blogs, and async Settings.</p>
+        <p><strong>3. Turn Cleanup into a Signature Brand Engine:</strong> Splitting <code>content/composer.blade.php</code> (167 KB) and <code>manage/blogs/form.blade.php</code> (114 KB) into modular Vite bundles, deduplicating <code>layouts/app.blade.php</code>’s nav, lazy-loading the 955 KB ApexCharts chunk, replacing 16 Bunny fonts and 281 runtime Lucide icons (ending blank Alpine swaps requiring <code>initLucide()</code>) with SVG sprites, and untangling <code>app.css</code> (191 KB) makes every screen instantaneous. Migrating all 32 <code>&lt;x-ui.*&gt;</code> components onto Tailwind v4 <code>dark:</code> tokens eliminates brute-force overrides and mismatched hex shades while unlocking selectable funky themes.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><span class="advisor-badge adv-outsider">The Outsider</span> "Feels like an intimidating, half-finished enterprise manual"</span>
+        <span class="sub">Peer label: E</span>
+      </summary>
+      <div class="detail-body">
+        <p>A brand-new social media manager opening this portal does not feel welcomed into a creative studio. They feel dropped into a sluggish, intimidating enterprise manual.</p>
+        <p><strong>Cut the Wall of Text:</strong> Seventeen helper paragraphs in Composer, fifteen more in previews, and twenty-five in the Blog form prove the interface cannot explain itself. Everyday users will not read essays to schedule a post. Replace instructional prose with self-explanatory layouts, plain-language labels, and subtle tooltips only where needed.</p>
+        <p><strong>Fix Broken Trust Traps:</strong> Fake video trimming—letting someone trim a video when only metadata is saved—feels like a broken promise once the full clip goes live. Either execute the trim or remove the slider. The Blog editor autosaves to <code>localStorage</code>, yet the main Composer does not; combined with full-page reloads on every Settings save and tiny sub-24px targets in <code>/settings/system</code>, one misclick wipes work and kills flow.</p>
+        <p><strong>Kill the "Unfinished Prototype" Vibe:</strong> Blank spots where dynamic <code>&lt;i data-lucide&gt;</code> icons fail to render look like broken buttons. Nested bordered boxes (<code>/settings/*</code>), inconsistent inline controls, clashing hex colors, brute-force dark mode, heavy dashboards, 16 font files, raw <code>&lt;video&gt;</code> tags choking Media Library cards, and 2-frame reload freezes make routine work exhausting.</p>
+        <p><strong>Deliver Real Delight, Not Gimmicks:</strong> Tab gliders and toggle halos mean nothing inside sterile white-and-lavender rectangles with zero spot illustrations or playful empty states. Users want instant inline saves, live queue status without page flashes, visual personality, and an effortless flow from upload to publish.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><span class="advisor-badge adv-executor">The Executor</span> "3-Phase Monday-Morning Plan inside Laravel + Blade + Alpine + Vite"</span>
+        <span class="sub">Peer label: C</span>
+      </summary>
+      <div class="detail-body">
+        <p><strong>Phase 1 — Backend &amp; Bundles:</strong> Move the ~5 layout queries and <code>SiteContentManager::all()</code> out of <code>layouts/app.blade.php</code> into a cached View Composer invalidated on writes. Collapse <code>DashboardController</code>’s 14-query 7-day loop into one <code>GROUP BY DATE</code> query. Split <code>app.css</code> (191 KB) into <code>public.css</code> and <code>admin.css</code> using Tailwind v4 <code>@theme</code> tokens instead of hardcoded hexes. Lazy-import the 955 KB <code>apexcharts</code> chunk only on Dashboard/Analytics, trim 16 Bunny fonts to variable subsets, and replace the 281-icon Lucide JS bundle with static Blade SVG icons so Alpine swaps never leave blank tags.</p>
+        <p><strong>Phase 2 — Components &amp; Monoliths:</strong> Add <code>dark:</code> classes across all 32 <code>&lt;x-ui.*&gt;</code> components and delete <code>app.css</code>’s dark-mode overrides. Deduplicate <code>layouts/app.blade.php</code> (1,414 lines) into one array-driven nav partial. Fix <code>/settings/system</code> sub-24px targets, skipped headings, and nested bordered cards. Extract inline JS from <code>content/composer.blade.php</code> (1,052 lines) and <code>manage/blogs/form.blade.php</code> (705 lines) into Vite <code>Alpine.data()</code> modules, port <code>localStorage</code> autosave to Composer, swap Media grid <code>&lt;video preload="metadata"&gt;</code> for poster thumbnails, wire trim to a queued FFmpeg job (or hide it), and convert <code>/settings/*</code> forms to <code>fetch()</code> JSON endpoints.</p>
+        <p><strong>Phase 3 — Playful Visuals &amp; Motion:</strong> Condense the 57 helper <code>&lt;p&gt;</code> blocks into terse labels with <code>&lt;x-ui.tooltip&gt;</code> popovers, add custom SVG spot art and <code>.lottie</code> celebrations (<code>&lt;15 KB</code>) in Queue/Failed/Media/Approval states, enable CSS <code>@view-transition</code> and remove <code>html:not(.ui-ready)</code> blocking, batch <code>StudioMotion</code> layout reads inside <code>requestAnimationFrame</code>, and swap fixed <code>setInterval</code> polling for SSE or visibility-gated backoff.</p>
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>Anonymized Peer Review Highlights</h2>
+    <p>Four of five peer reviewers selected Response C (The Executor) for stack pragmatism while warning against A/D scope traps and hover-only tooltip hazards.</p>
+
+    <details>
+      <summary>
+        <span>Peer Review Summary &amp; Anonymization Key (A–E)</span>
+        <span class="sub">Expand to inspect votes &amp; blind spots</span>
+      </summary>
+      <div class="detail-body">
+        <p><strong>Anonymization Mapping:</strong> <code>A</code> = The Expansionist &middot; <code>B</code> = The Contrarian &middot; <code>C</code> = The Executor &middot; <code>D</code> = First Principles &middot; <code>E</code> = The Outsider</p>
+        <ul>
+          <li><strong>The Contrarian Reviewer:</strong> Strongest: <strong>C</strong> (stack-faithful, sequenced, pragmatic fallbacks). Biggest blind spot: <strong>A</strong> (scope explosion) and D’s framework rewrite. Missed: hover tooltips fail on touch devices and conceal API warnings.</li>
+          <li><strong>First Principles Reviewer:</strong> Strongest: <strong>D</strong> (diagnoses 3-layer identity mismatch causing symptoms). Biggest blind spot: <strong>E</strong> (pure UX vibes ignoring queries, bundles, and reflows). Missed: role-divergent surfaces, query/bundle budgets, and async retry UX.</li>
+          <li><strong>The Expansionist Reviewer:</strong> Strongest: <strong>A</strong> (turns fixes into Creator OS leverage and product personality). Biggest blind spot: <strong>B</strong> (dismisses playfulness as hostile instead of a replacement for 57 prose essays). Missed: workflow multipliers and reduced-motion tokens.</li>
+          <li><strong>The Outsider Reviewer:</strong> Strongest: <strong>C</strong> (clear phased work within Blade/Alpine; 8-day timeline ~2–3x optimistic). Biggest blind spot: <strong>A</strong> (treats WebSockets/FFmpeg operational costs lightly). Missed: regression test gates before splitting 2,637-line monoliths.</li>
+          <li><strong>The Executor Reviewer:</strong> Strongest: <strong>C</strong> (actionable Blade/Vite primitives). Biggest blind spot: <strong>D</strong> (Inertia/Livewire/Turbo rewrite adds migration risk). Missed: PHP-FPM/XAMPP worker limits under SSE/FFmpeg, reduced-motion governance on new motion libraries, and test safety gates.</li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <footer>
+    FmPortal LLM Council Session &middot; Generated 2026-12-29 &middot; Full markdown transcript saved at <code>council-transcript-2026-12-29.md</code>
+  </footer>
+</main>
+</body>
+</html>

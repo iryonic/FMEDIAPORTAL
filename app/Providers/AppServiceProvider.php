@@ -11,8 +11,13 @@ use App\Policies\MediaAssetPolicy;
 use App\Policies\SocialAccountPolicy;
 use App\Policies\UserPolicy;
 use App\Services\Social\R2StorageManager;
+use App\Support\ShellCache;
+use App\View\Composers\AdminShellComposer;
+use Illuminate\Notifications\Events\NotificationSent;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -34,9 +39,17 @@ class AppServiceProvider extends ServiceProvider
             URL::forceScheme('https');
         }
 
-        // Super Admin gate bypass
+        // Super Admin gate bypass + per-user explicit permission overrides (grant or revoke)
         Gate::before(function (User $user, string $ability) {
-            return $user->hasRole('Super Admin') ? true : null;
+            if ($user->hasRole('Super Admin')) {
+                return true;
+            }
+
+            if (is_array($user->permission_overrides) && array_key_exists($ability, $user->permission_overrides)) {
+                return (bool) $user->permission_overrides[$ability];
+            }
+
+            return null;
         });
 
         // Register Policies
@@ -44,6 +57,15 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(User::class, UserPolicy::class);
         Gate::policy(SocialAccount::class, SocialAccountPolicy::class);
         Gate::policy(MediaAsset::class, MediaAssetPolicy::class);
+
+        // Cached shell view composer avoids per-request uncached sidebar queries
+        View::composer('layouts.app', AdminShellComposer::class);
+
+        Event::listen(NotificationSent::class, static function (NotificationSent $event): void {
+            if ($event->notifiable instanceof User) {
+                ShellCache::forgetUserUnread((int) $event->notifiable->id);
+            }
+        });
 
         // Apply saved Cloudflare R2 disk configuration at boot when database settings exist.
         try {

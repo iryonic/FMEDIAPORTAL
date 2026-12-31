@@ -23,6 +23,10 @@ class ViewRenderingTest extends TestCase
         foreach (['/login', '/forgot-password', '/reset-password/sample-token?email=zeeshan.khan@fmmedia.in'] as $uri) {
             $response = $this->get($uri);
             $response->assertStatus(200);
+            $response->assertSee('#673DE6', false);
+            $response->assertDontSee('#4CBB17');
+            $response->assertDontSee('#EFFAE9');
+            $response->assertDontSee('#172019');
             $response->assertDontSee('#D7F36A');
             $response->assertDontSee('#1D1B2B');
             $response->assertDontSee('#172B4D');
@@ -68,12 +72,17 @@ class ViewRenderingTest extends TestCase
             '/settings/integrations',
             '/settings/content',
             '/settings/notifications',
+            '/settings/storage',
             '/settings/system',
         ];
 
         foreach ($routes as $uri) {
             $response = $this->actingAs($superAdmin)->get($uri);
             $response->assertStatus(200, "Failed rendering {$uri}");
+            $response->assertDontSee('#4CBB17');
+            $response->assertDontSee('#EFFAE9');
+            $response->assertDontSee('#F8FAF7');
+            $response->assertDontSee('#172019');
             $response->assertDontSee('#D7F36A');
             $response->assertDontSee('#1D1B2B');
             $response->assertDontSee('#EFF6D5');
@@ -94,12 +103,17 @@ class ViewRenderingTest extends TestCase
         foreach ([$admin, $creator] as $user) {
             $dash = $this->actingAs($user)->get('/dashboard');
             $dash->assertStatus(200);
+            $dash->assertDontSee('#4CBB17');
+            $dash->assertDontSee('#EFFAE9');
+            $dash->assertDontSee('#172019');
             $dash->assertDontSee('#D7F36A');
             $dash->assertDontSee('#172B4D');
             $dash->assertDontSee('#3478F6');
 
             $create = $this->actingAs($user)->get('/content/create');
             $create->assertStatus(200);
+            $create->assertDontSee('#4CBB17');
+            $create->assertDontSee('#EFFAE9');
             $create->assertDontSee('#D7F36A');
             $create->assertDontSee('#172B4D');
             $create->assertDontSee('#3478F6');
@@ -107,7 +121,7 @@ class ViewRenderingTest extends TestCase
         }
     }
 
-    public function test_sidebar_renders_with_synchronous_prepaint_boot_and_no_fouc_classes(): void
+    public function test_sidebar_renders_fixed_cleanly_and_boots_theme_before_paint(): void
     {
         $superAdmin = User::where('email', 'irfan.manzoor@fmmedia.in')->first();
         $response = $this->actingAs($superAdmin)->get('/content');
@@ -118,13 +132,52 @@ class ViewRenderingTest extends TestCase
         $this->assertNotFalse($headEnd);
         $head = substr($html, 0, $headEnd);
 
-        $this->assertStringContainsString("localStorage.getItem('socialhub_sidebar_collapsed')", $head);
-        $this->assertStringContainsString("classList.add('sidebar-collapsed')", $head);
+        $this->assertStringContainsString("localStorage.getItem('socialhub_theme')", $head);
+        $this->assertStringContainsString("classList.toggle('dark', dark)", $head);
 
+        $response->assertSee('app-theme-toggle-btn', false);
         $response->assertSee('app-sidebar-collapse-btn', false);
-        $response->assertSee('app-topbar-toggle', false);
-        $response->assertDontSee(":class=\"sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[248px]'\"", false);
-        $response->assertDontSee(":class=\"sidebarCollapsed ? 'lg:hidden' : ''\"", false);
+        $response->assertSee('sidebar-collapsed', false);
+        $response->assertDontSee('href="team.index"', false);
+        $response->assertDontSee('href="settings.profile"', false);
+        $response->assertDontSee('href="dashboard"', false);
+        $response->assertSee('href="'.route('team.index').'"', false);
+        $response->assertSee('href="'.route('settings.profile').'"', false);
+
+        // Verify sidebar active state has no glowing box-shadow, Dark Mode uses pure pitch black, and toggle squash avoids double translation
+        $appCss = file_get_contents(resource_path('css/app.css'));
+        $this->assertStringContainsString('--color-background: #000000;', $appCss);
+        $this->assertStringContainsString('box-shadow: none !important;', $appCss);
+        $this->assertStringContainsString('overflow: hidden;', $appCss);
+        $this->assertStringContainsString('ui-knob-squash-on', $appCss);
+        $this->assertStringContainsString('transform-origin: right center;', $appCss);
+        $this->assertStringNotContainsString('width: 22px;', $appCss);
+        $this->assertStringNotContainsString('translateX(20px)', $appCss);
+
+        $toggleBlade = file_get_contents(resource_path('views/components/ui/toggle.blade.php'));
+        $this->assertStringContainsString('ui-toggle-track overflow-hidden', $toggleBlade);
+
+        // Verify custom sidebar-panel, topbar-panel, and clean icon components are wired cleanly
+        $iconBlade = file_get_contents(resource_path('views/components/ui/icon.blade.php'));
+        $this->assertLessThan(60, substr_count($iconBlade, "\n"));
+        $this->assertStringContainsString("'md' => 'w-[18px] h-[18px]'", $iconBlade);
+        $this->assertFileExists(resource_path('views/components/ui/sidebar-panel.blade.php'));
+        $this->assertFileExists(resource_path('views/components/ui/topbar-panel.blade.php'));
+        $response->assertSee('app-topbar sticky top-0', false);
+        $response->assertSee('app-sidebar hidden lg:flex', false);
+
+        // Verify dashboards render live clock without trailing anchor arrows or noisy Pro/Live sidebar badges
+        $dashHtml = $this->actingAs($superAdmin)->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('Intl.DateTimeFormat', $dashHtml);
+        $this->assertStringNotContainsString('&rarr;', $dashHtml);
+        $this->assertStringNotContainsString('>Pro<', $dashHtml);
+        $this->assertStringNotContainsString('>Live<', $dashHtml);
+
+        $creator = User::where('email', 'towseef.dar@fmmedia.in')->firstOrFail();
+        $creatorHtml = $this->actingAs($creator)->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('Idea Spark', $creatorHtml);
+        $this->assertStringContainsString('Intl.DateTimeFormat', $creatorHtml);
+        $this->assertStringNotContainsString('&rarr;', $creatorHtml);
     }
 
     public function test_custom_modal_teleports_to_body_and_centers_to_viewport(): void
@@ -133,8 +186,11 @@ class ViewRenderingTest extends TestCase
         $html = $this->actingAs($composerUser)->get('/content/create')->assertStatus(200)->getContent();
 
         $this->assertStringContainsString('<template x-teleport="body">', $html);
-        $this->assertStringContainsString('h-[100dvh] z-50 flex items-center justify-center', $html);
-        $this->assertStringContainsString('my-auto bg-white border border-[#E4E4E7] rounded-[18px]', $html);
+        $this->assertStringContainsString('fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6 overflow-y-auto', $html);
+        $this->assertStringContainsString('sm:my-auto bg-white border border-[#E5E7F0] rounded-t-[16px] sm:rounded-[12px]', $html);
+
+        $searchRes = $this->actingAs($composerUser)->getJson('/search?q=Fmmedia');
+        $searchRes->assertStatus(200)->assertJsonStructure(['groups']);
 
         $appCss = file_get_contents(resource_path('css/app.css'));
         $this->assertNotFalse(preg_match('/@keyframes sh-page-enter\s*\{[^}]*\}/s', $appCss, $m));

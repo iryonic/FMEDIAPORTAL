@@ -1,208 +1,289 @@
 @extends('layouts.app')
 
-@section('title', 'Approvals Queue')
-@section('page_title', 'Editorial Approvals')
+@section('title', 'Approvals')
+@section('page_title', 'Approval Desk')
 
 @section('content')
 @php
     $isSuperAdmin = auth()->user()->hasRole('Super Admin');
-    $autoApproveEnabled = $autoApproveEnabled ?? \App\Models\SystemSetting::isAutoApproveEnabled();
-    $submissionIds = $submissions->pluck('id')->values()->all();
+    $deskItems = $submissions->getCollection()->map(function ($item) {
+        $firstMedia = $item->media->first();
+        return [
+            'id' => $item->id,
+            'title' => $item->title ?: 'Untitled submission',
+            'caption' => $item->default_caption ?: '',
+            'hashtags' => $item->default_hashtags ?: '',
+            'notes' => $item->internal_notes ?: '',
+            'status' => $item->status,
+            'content_type' => ucfirst(str_replace('_', ' ', $item->content_type ?: 'post')),
+            'author' => $item->author?->name ?? 'Creator',
+            'avatar' => $item->author?->local_avatar_url ?? '',
+            'initials' => $item->author?->initials ?? 'C',
+            'submitted_human' => $item->updated_at->diffForHumans(),
+            'submitted_exact' => $item->updated_at->format('M j, Y · h:i A'),
+            'category' => $item->category?->name,
+            'campaign' => $item->campaign?->name,
+            'platforms' => $item->target_platforms ?? [],
+            'thumb' => $firstMedia?->thumbnail_url,
+            'media_url' => $firstMedia?->url,
+            'is_video' => (bool) $firstMedia?->is_video,
+            'media_count' => $item->media->count(),
+            'show_url' => route('approvals.show', $item),
+            'approve_url' => route('approvals.approve', $item),
+            'edit_url' => route('content.edit', $item),
+        ];
+    })->values();
+
+    $creatorOpts = ['' => 'All creators'];
+    foreach ($creators as $cr) { $creatorOpts[(string) $cr->id] = $cr->name; }
+
+    $campaignOpts = ['' => 'All campaigns'];
+    foreach ($campaigns as $ca) { $campaignOpts[(string) $ca->id] = $ca->name; }
 @endphp
-<div x-data="{
+
+<div class="space-y-5 pb-20 md:pb-8"
+     x-data="{
+        items: @js($deskItems),
+        activeId: {{ $deskItems->first()['id'] ?? 'null' }},
         selectedIds: [],
-        allIds: @js($submissionIds),
-        toggleAll(checked) {
-            this.selectedIds = checked ? [...this.allIds] : [];
+        pageIds: @js($deskItems->pluck('id')->map(fn ($id) => (int) $id)->values()),
+        get activeItem() {
+            return this.items.find(i => i.id === this.activeId) || this.items[0] || null;
         },
-        toggleId(id) {
-            if (this.selectedIds.includes(id)) {
-                this.selectedIds = this.selectedIds.filter(i => i !== id);
-            } else {
-                this.selectedIds.push(id);
+        selectRow(id, showUrl) {
+            if (window.innerWidth < 1280) {
+                window.location.href = showUrl;
+                return;
             }
+            this.activeId = id;
+        },
+        toggleBulk(id) {
+            if (this.selectedIds.includes(id)) this.selectedIds = this.selectedIds.filter(x => x !== id);
+            else this.selectedIds.push(id);
+        },
+        isAllSelected() {
+            return this.pageIds.length > 0 && this.pageIds.every(id => this.selectedIds.includes(id));
+        },
+        isIndeterminate() {
+            return this.selectedIds.length > 0 && !this.isAllSelected();
+        },
+        toggleSelectAllPage() {
+            this.selectedIds = this.isAllSelected() ? [] : [...this.pageIds];
         }
-     }"
-     class="space-y-6">
+     }">
 
     <x-ui.page-header
-        title="Pending submissions"
-        description="Approve posts individually, batch-publish pending queues, or enable Auto-Approve so Creators publish directly">
+        title="Approval desk"
+        description="Collaborate with creators, inspect media previews, and clear content into publishing.">
         <x-slot:actions>
-            <span class="text-[13px] font-medium text-[#52525B] tabular-nums">{{ $submissions->total() }} awaiting review</span>
             @if($submissions->total() > 0)
-            <form action="{{ route('approvals.bulk-approve') }}" method="POST"
-                  data-confirm="Approve and publish all {{ $submissions->total() }} pending post(s) now?"
-                  data-confirm-title="Bulk approve all pending">
-                @csrf
-                <input type="hidden" name="approve_all" value="1">
-                @if(request('creator_id'))<input type="hidden" name="creator_id" value="{{ request('creator_id') }}">@endif
-                @if(request('campaign_id'))<input type="hidden" name="campaign_id" value="{{ request('campaign_id') }}">@endif
-                <button type="submit" class="btn-base btn-primary btn-mobile-touch">
-                    <i data-lucide="check-check" class="w-4 h-4"></i>
-                    <span>Approve &amp; publish all ({{ $submissions->total() }})</span>
-                </button>
-            </form>
+                <form action="{{ route('approvals.bulk-approve') }}" method="POST"
+                      data-confirm="Approve and queue all {{ $submissions->total() }} pending submission(s)?"
+                      data-confirm-title="Approve all submissions">
+                    @csrf
+                    <input type="hidden" name="approve_all" value="1">
+                    @if(request('creator_id'))<input type="hidden" name="creator_id" value="{{ request('creator_id') }}">@endif
+                    @if(request('campaign_id'))<input type="hidden" name="campaign_id" value="{{ request('campaign_id') }}">@endif
+                    <button type="submit" class="btn-base btn-primary btn-sm">
+                        <x-ui.icon name="check-check" class="w-4 h-4" />
+                        <span>Approve all ({{ $submissions->total() }})</span>
+                    </button>
+                </form>
             @endif
         </x-slot:actions>
     </x-ui.page-header>
 
-    <!-- Super Admin Auto-Approve Publishing Policy Control -->
-    <div class="hub-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 {{ $autoApproveEnabled ? 'border-[#86EFAC] bg-[#F0FDF4]' : 'border-[#FDE68A] bg-[#FFFBEB]' }}">
-        <div class="flex items-start gap-3">
-            <div class="w-10 h-10 rounded-[10px] flex items-center justify-center shrink-0 {{ $autoApproveEnabled ? 'bg-[#15803D] text-white' : 'bg-[#111114] text-[#FFD426]' }}">
-                <i data-lucide="{{ $autoApproveEnabled ? 'zap' : 'shield-check' }}" class="w-5 h-5"></i>
-            </div>
-            <div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <h2 class="text-[15px] font-semibold text-[#111114]">
-                        Auto-approve publishing: {{ $autoApproveEnabled ? 'Enabled' : 'Manual review required' }}
-                    </h2>
-                    <span class="px-2 py-0.5 rounded-[6px] text-[11px] font-semibold {{ $autoApproveEnabled ? 'bg-[#DCFCE7] text-[#15803D]' : 'bg-[#FEF9C3] text-[#854D0E]' }}">
-                        {{ $autoApproveEnabled ? 'No per-post approval needed' : 'Super Admin / Admin gate active' }}
-                    </span>
-                </div>
-                <p class="text-[12.5px] text-[#52525B] mt-0.5">
-                    @if($autoApproveEnabled)
-                        Creators can publish and schedule social posts and blogs immediately without waiting in this queue.
-                    @else
-                        Enable Auto-Approve so Creator submissions automatically approve and dispatch without one-by-one manual review.
-                    @endif
-                </p>
+    <!-- Governance Strip (Auto-Approve Toggle for Super Admin) -->
+    <div class="hub-card px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 {{ $autoApproveEnabled ? 'border-[#00865A]/30 bg-[#E8F7F0]/50 dark:bg-emerald-500/10' : '' }}">
+        <div class="flex items-center gap-3 min-w-0">
+            <span class="w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0 {{ $autoApproveEnabled ? 'bg-[#00865A] text-white' : 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text' }}">
+                <x-ui.icon :name="$autoApproveEnabled ? 'zap' : 'shield-check'" class="w-4 h-4" />
+            </span>
+            <div class="min-w-0">
+                <span class="text-[13.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] block">
+                    {{ $autoApproveEnabled ? 'Auto-Approve mode is active' : 'Editorial review gate is active' }}
+                </span>
+                <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block leading-snug">
+                    {{ $autoApproveEnabled ? 'Creator submissions publish directly without manual approval.' : 'Creators submit drafts here for editor sign-off before release.' }}
+                </span>
             </div>
         </div>
 
         @if($isSuperAdmin)
-        <form action="{{ route('approvals.toggle-auto-approve') }}" method="POST" class="flex flex-wrap items-center gap-3 shrink-0" data-single-submit>
-            @csrf
-            <input type="hidden" name="auto_approve_creator_content" value="{{ $autoApproveEnabled ? '0' : '1' }}">
-
-            @if(!$autoApproveEnabled && $submissions->total() > 0)
-            <label class="inline-flex items-center gap-2 text-[12px] font-medium text-[#111114] cursor-pointer">
-                <input type="checkbox" name="approve_pending" value="1" checked class="w-4 h-4 accent-[#111114]">
-                <span>Also approve all {{ $submissions->total() }} pending now</span>
-            </label>
-            @endif
-
-            <button type="submit" class="btn-base {{ $autoApproveEnabled ? 'btn-secondary' : 'btn-dark' }} btn-sm btn-mobile-touch">
-                <i data-lucide="{{ $autoApproveEnabled ? 'pause-circle' : 'zap' }}" class="w-4 h-4"></i>
-                <span>{{ $autoApproveEnabled ? 'Disable auto-approve' : 'Enable auto-approve' }}</span>
-            </button>
-        </form>
-        @else
-        <span class="text-[12px] font-medium text-[#52525B] shrink-0">Managed by Super Admin</span>
+            <form action="{{ route('approvals.toggle-auto-approve') }}" method="POST" class="shrink-0" data-single-submit>
+                @csrf
+                <input type="hidden" name="auto_approve_creator_content" value="{{ $autoApproveEnabled ? '0' : '1' }}">
+                <button type="submit" class="btn-base btn-sm {{ $autoApproveEnabled ? 'btn-secondary' : 'btn-soft' }}">
+                    {{ $autoApproveEnabled ? 'Require approval gate' : 'Enable auto-approve' }}
+                </button>
+            </form>
         @endif
     </div>
 
-    <!-- Filter & Multi-Select Bar -->
-    <div class="hub-card p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <form action="{{ route('approvals.index') }}" method="GET" class="flex flex-wrap items-center gap-2.5 flex-1">
-            <select name="creator_id" onchange="this.form.submit()" aria-label="Filter by creator" class="form-input !min-h-[38px] w-full sm:w-auto">
-                <option value="">All creators</option>
-                @foreach($creators ?? [] as $cr)
-                    <option value="{{ $cr->id }}" {{ (string) request('creator_id') === (string) $cr->id ? 'selected' : '' }}>{{ $cr->name }}</option>
-                @endforeach
-            </select>
-
-            <select name="campaign_id" onchange="this.form.submit()" aria-label="Filter by campaign" class="form-input !min-h-[38px] w-full sm:w-auto">
-                <option value="">All campaigns</option>
-                @foreach($campaigns as $camp)
-                    <option value="{{ $camp->id }}" {{ (string) request('campaign_id') === (string) $camp->id ? 'selected' : '' }}>{{ $camp->name }}</option>
-                @endforeach
-            </select>
-
-            @if(request()->hasAny(['creator_id', 'campaign_id']))
-                <a href="{{ route('approvals.index') }}" class="btn-base btn-ghost btn-sm">Reset filters</a>
+    <!-- Filters -->
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <form action="{{ route('approvals.index') }}" method="GET" class="flex flex-wrap items-center gap-2 flex-1">
+            <div class="w-44">
+                <x-ui.select name="creator_id" size="sm" placeholder="All creators" :options="$creatorOpts" :value="request('creator_id', '')" :submitOnChange="true" />
+            </div>
+            <div class="w-44">
+                <x-ui.select name="campaign_id" size="sm" placeholder="All campaigns" :options="$campaignOpts" :value="request('campaign_id', '')" :submitOnChange="true" />
+            </div>
+            @if(request()->filled('creator_id') || request()->filled('campaign_id'))
+                <a href="{{ route('approvals.index') }}" class="btn-base btn-ghost btn-sm !text-primary dark:!text-primary-dark-text">Reset</a>
             @endif
         </form>
-
-        @if($submissions->isNotEmpty())
-        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
-            <label class="inline-flex items-center gap-2 text-[12px] font-medium text-[#111114] cursor-pointer px-2.5 py-1.5 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5]">
-                <input type="checkbox" :checked="allIds.length > 0 && selectedIds.length === allIds.length" @change="toggleAll($event.target.checked)" class="w-4 h-4 accent-[#111114]">
-                <span>Select all on page</span>
-            </label>
-
-            <form action="{{ route('approvals.bulk-approve') }}" method="POST" x-show="selectedIds.length > 0" x-cloak>
-                @csrf
-                <template x-for="id in selectedIds" :key="id">
-                    <input type="hidden" name="content_ids[]" :value="id">
-                </template>
-                <button type="submit" class="btn-base btn-primary btn-sm">
-                    <i data-lucide="check" class="w-3.5 h-3.5"></i>
-                    <span>Approve selected (<span x-text="selectedIds.length"></span>)</span>
-                </button>
-            </form>
-        </div>
-        @endif
     </div>
 
     @if($submissions->isEmpty())
         <x-ui.empty-state
             icon="check-circle-2"
-            title="All clear"
-            description="There are no pending submissions waiting for editorial review right now." />
+            title="Approval queue is clear"
+            description="No pending submissions are waiting for review right now."
+            :actionHref="route('content.index')"
+            actionLabel="Browse content library" />
     @else
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
-            @foreach($submissions as $item)
-            <div class="hub-card hub-card-hover p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors"
-                 :class="selectedIds.includes({{ $item->id }}) ? 'border-[#111114] ring-1 ring-[#111114]' : ''">
-                <div>
-                    <div class="flex items-center justify-between gap-2 mb-3">
-                        <div class="flex items-center gap-2">
-                            <input type="checkbox"
-                                   :checked="selectedIds.includes({{ $item->id }})"
-                                   @change="toggleId({{ $item->id }})"
-                                   aria-label="Select {{ $item->title }}"
-                                   class="w-4 h-4 accent-[#111114] rounded">
-                            <x-ui.status-badge :status="$item->status" />
-                        </div>
-                        <span class="text-[12px] text-[#71717A] tabular-nums">{{ $item->created_at->diffForHumans() }}</span>
-                    </div>
-
-                    @if($item->media->first())
-                    <x-ui.media-thumb :media="$item->media->first()" class="aspect-video rounded-[10px] mb-3 border border-[#E4E4E7] bg-[#F4F4F5]" />
-                    @endif
-
-                    <h3 class="text-[15px] font-semibold text-[#111114] line-clamp-1">{{ $item->title }}</h3>
-                    <p class="text-[13px] text-[#52525B] line-clamp-2 mt-1">{{ $item->default_caption }}</p>
-
-                    <div class="flex items-center gap-1.5 mt-3 flex-wrap">
-                        @foreach($item->target_platforms ?? [] as $p)
-                            <x-ui.platform-badge :platform="$p" />
-                        @endforeach
-                    </div>
-                </div>
-
-                <div class="pt-3.5 border-t border-[#E4E4E7] flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <img src="{{ $item->author?->avatar_url }}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E4E4E7]">
-                        <span class="text-[13px] font-medium text-[#111114] truncate">{{ $item->author?->name ?? 'Former Staff' }}</span>
-                    </div>
-
-                    <div class="flex items-center gap-1.5 shrink-0">
-                        <form action="{{ route('approvals.approve', $item) }}" method="POST" data-single-submit>
-                            @csrf
-                            <input type="hidden" name="schedule_type" value="{{ $item->scheduled_at && $item->scheduled_at->isFuture() ? 'scheduled' : 'now' }}">
-                            @if($item->scheduled_at && $item->scheduled_at->isFuture())
-                                <input type="hidden" name="scheduled_at" value="{{ $item->scheduled_at->toDateTimeString() }}">
-                            @endif
-                            <button type="submit" class="btn-base btn-secondary btn-sm">
-                                Approve
-                            </button>
-                        </form>
-                        <a href="{{ route('approvals.show', $item) }}" class="btn-base btn-primary btn-sm">
-                            Review
-                        </a>
-                    </div>
-                </div>
-            </div>
-            @endforeach
+        <!-- 2-PANE COLLABORATION DESK (Desktop xl+) + CLEAN MOBILE LIST -->
+        <div class="flex items-center justify-between gap-2 px-1">
+            <x-ui.checkbox ::checked="isAllSelected()"
+                           ::indeterminate.prop="isIndeterminate()"
+                           @change="toggleSelectAllPage()"
+                           label="Select all submissions on page" />
+            <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums">{{ $submissions->total() }} pending</span>
         </div>
 
-        @if($submissions->hasPages())
-        <div>{{ $submissions->links() }}</div>
-        @endif
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <!-- Left Queue List -->
+            <div class="xl:col-span-5 space-y-2.5">
+                @foreach($submissions as $item)
+                    @php
+                        $firstMedia = $item->media->first();
+                        $showUrl = route('approvals.show', $item);
+                    @endphp
+                    <div class="hub-card p-3.5 transition-colors cursor-pointer flex items-start gap-3"
+                         :class="activeId === {{ $item->id }} ? 'xl:border-primary xl:bg-primary-soft/45 dark:xl:bg-primary/15 xl:ring-1 xl:ring-primary' : 'hover:border-primary-border dark:hover:border-primary/45'"
+                         @click="selectRow({{ $item->id }}, '{{ $showUrl }}')">
+                        <div class="pt-1 shrink-0" @click.stop>
+                            <x-ui.checkbox ::checked="selectedIds.includes({{ $item->id }})"
+                                           @change="toggleBulk({{ $item->id }})"
+                                           aria-label="Select submission" />
+                        </div>
+
+                        <div class="w-11 h-11 rounded-[8px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215] shrink-0 overflow-hidden">
+                            @if($firstMedia)
+                                <x-ui.media-thumb :media="$firstMedia" class="w-full h-full" />
+                            @else
+                                <div class="w-full h-full flex items-center justify-center text-primary-ink dark:text-primary-dark-text"><x-ui.icon name="file-text" class="w-4 h-4" /></div>
+                            @endif
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[13.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] truncate">{{ $item->title ?: 'Untitled submission' }}</span>
+                                <span class="text-[11px] font-normal text-[#5D6078] dark:text-[#A1A1AA] shrink-0">{{ $item->updated_at->diffForHumans() }}</span>
+                            </div>
+                            <p class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] line-clamp-1 mt-0.5">{{ $item->default_caption ?: 'No caption written' }}</p>
+                            <div class="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] font-medium">
+                                <span class="px-2 py-0.5 rounded-[5px] bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300">Pending</span>
+                                <span class="text-[#5D6078] dark:text-[#A1A1AA]">{{ $item->author?->name ?? 'Creator' }}</span>
+                                <span class="text-primary-ink dark:text-primary-dark-text">{{ count($item->target_platforms ?? []) }} channel(s)</span>
+                            </div>
+                        </div>
+
+                        <a href="{{ $showUrl }}" @click.stop class="xl:hidden btn-base btn-soft btn-sm shrink-0">Review</a>
+                    </div>
+                @endforeach
+
+                <div class="pt-2">{{ $submissions->links() }}</div>
+            </div>
+
+            <!-- Right Desktop Sticky Review Panel -->
+            <aside class="hidden xl:block xl:col-span-7 sticky top-20">
+                <template x-if="activeItem">
+                    <div class="hub-card overflow-hidden">
+                        <header class="px-5 py-4 border-b border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215] flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <template x-if="activeItem.avatar">
+                                    <img :src="activeItem.avatar" :alt="activeItem.author" class="w-9 h-9 rounded-[8px] border border-primary-border dark:border-[#2C2C36] object-cover shrink-0">
+                                </template>
+                                <template x-if="!activeItem.avatar">
+                                    <span class="w-9 h-9 rounded-[8px] bg-primary-soft text-primary-ink dark:text-primary-dark-text border border-primary-border text-[12px] font-semibold inline-flex items-center justify-center shrink-0" x-text="activeItem.initials || 'C'"></span>
+                                </template>
+                                <div class="min-w-0">
+                                    <span class="text-[14px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] block truncate" x-text="activeItem.author"></span>
+                                    <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]" x-text="activeItem.content_type + ' · Submitted ' + activeItem.submitted_exact"></span>
+                                </div>
+                            </div>
+
+                            <a :href="activeItem.show_url" class="btn-base btn-secondary btn-sm shrink-0">
+                                <span>Full workbench</span>
+                            </a>
+                        </header>
+
+                        <div class="p-5 space-y-4">
+                            <div>
+                                <h3 class="text-[17px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]" x-text="activeItem.title"></h3>
+                                <div class="flex flex-wrap items-center gap-2 mt-2">
+                                    <template x-for="p in (activeItem.platforms || [])" :key="'desk-p-' + p">
+                                        <span class="px-2.5 py-0.5 rounded-[5px] bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text text-[11.5px] font-medium capitalize" x-text="p"></span>
+                                    </template>
+                                    <span x-show="activeItem.category" class="px-2.5 py-0.5 rounded-[5px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] text-[#5D6078] dark:text-[#A1A1AA] text-[11.5px] font-medium" x-text="activeItem.category"></span>
+                                </div>
+                            </div>
+
+                            <template x-if="activeItem.notes">
+                                <div class="p-3 rounded-[8px] bg-[#FEF4E6] dark:bg-amber-500/15 border border-[#B45309]/25 text-[12.5px] font-normal text-[#1D1E2C] dark:text-[#F4F4F6]">
+                                    <span class="text-[#B45309] dark:text-amber-300 font-medium block text-[11px] uppercase mb-0.5">Creator note</span>
+                                    <span x-text="activeItem.notes"></span>
+                                </div>
+                            </template>
+
+                            <template x-if="activeItem.media_url">
+                                <div class="rounded-[10px] overflow-hidden border border-[#E5E7F0] dark:border-[#1E1E24] bg-[#18181D] max-h-[300px] flex items-center justify-center relative">
+                                    <video x-show="activeItem.is_video" :src="activeItem.media_url" :poster="activeItem.thumb || ''" controls playsinline class="w-full max-h-[300px] object-contain"></video>
+                                    <img x-show="!activeItem.is_video" :src="activeItem.media_url" class="w-full max-h-[300px] object-contain">
+                                    <span x-show="activeItem.media_count > 1" class="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-[5px] bg-black/75 text-white text-[11px] font-medium" x-text="activeItem.media_count + ' assets attached'"></span>
+                                </div>
+                            </template>
+
+                            <div class="p-4 rounded-[8px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-2">
+                                <span class="text-[11px] font-medium uppercase tracking-wider text-[#5D6078] dark:text-[#A1A1AA] block">Submitted caption</span>
+                                <p class="text-[13.5px] font-normal text-[#1D1E2C] dark:text-[#F4F4F6] whitespace-pre-line leading-relaxed" x-text="activeItem.caption || 'No caption written.'"></p>
+                                <p x-show="activeItem.hashtags" class="text-[12.5px] font-medium text-primary-ink dark:text-primary-dark-text" x-text="activeItem.hashtags"></p>
+                            </div>
+                        </div>
+
+                        <footer class="px-5 py-4 bg-[#F9F9FE] dark:bg-[#121215] border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-wrap items-center justify-between gap-2.5">
+                            <a :href="activeItem.edit_url" class="btn-base btn-secondary btn-sm">Edit in Studio</a>
+                            <div class="flex items-center gap-2">
+                                <a :href="activeItem.show_url" class="btn-base btn-soft btn-sm">Request changes / Reject</a>
+                                <form :action="activeItem.approve_url" method="POST" data-single-submit>
+                                    @csrf
+                                    <input type="hidden" name="schedule_type" value="now">
+                                    <button type="submit" class="btn-base btn-primary btn-sm">
+                                        <x-ui.icon name="check" class="w-4 h-4" />
+                                        <span>Approve &amp; publish</span>
+                                    </button>
+                                </form>
+                            </div>
+                        </footer>
+                    </div>
+                </template>
+            </aside>
+        </div>
+
+        <x-ui.bulk-bar select-all-expr="toggleSelectAllPage()" all-selected-expr="isAllSelected()">
+            <form action="{{ route('approvals.bulk-approve') }}" method="POST" class="flex flex-wrap items-center gap-1.5">
+                @csrf
+                <template x-for="id in selectedIds" :key="'ba-' + id">
+                    <input type="hidden" name="content_ids[]" :value="id">
+                </template>
+                <button type="submit" class="px-3.5 py-1.5 rounded-[7px] bg-[#00865A] hover:opacity-90 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                    <x-ui.icon name="check-check" class="w-3.5 h-3.5" />
+                    <span>Approve &amp; queue</span>
+                </button>
+            </form>
+        </x-ui.bulk-bar>
     @endif
 </div>
 @endsection

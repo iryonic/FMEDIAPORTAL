@@ -15,6 +15,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
 
@@ -52,8 +53,8 @@ class MediaLibraryController extends Controller
                 $query->where('mime_type', 'like', 'video/%')
                     ->where(function ($q) {
                         $q->whereColumn('height', '>', 'width')
-                          ->orWhere('tags', 'like', '%reel%')
-                          ->orWhere('tags', 'like', '%short%');
+                            ->orWhere('tags', 'like', '%reel%')
+                            ->orWhere('tags', 'like', '%short%');
                     });
             }
         }
@@ -62,8 +63,8 @@ class MediaLibraryController extends Controller
             $escaped = addcslashes($search, '%_\\');
             $query->where(function ($q) use ($escaped) {
                 $q->where('original_name', 'like', "%{$escaped}%")
-                  ->orWhere('alt_text', 'like', "%{$escaped}%")
-                  ->orWhere('tags', 'like', "%{$escaped}%");
+                    ->orWhere('alt_text', 'like', "%{$escaped}%")
+                    ->orWhere('tags', 'like', "%{$escaped}%");
             });
         }
 
@@ -84,8 +85,8 @@ class MediaLibraryController extends Controller
         $reelCount = MediaAsset::whereNull('purged_at')->where('mime_type', 'like', 'video/%')
             ->where(function ($q) {
                 $q->whereColumn('height', '>', 'width')
-                  ->orWhere('tags', 'like', '%reel%')
-                  ->orWhere('tags', 'like', '%short%');
+                    ->orWhere('tags', 'like', '%reel%')
+                    ->orWhere('tags', 'like', '%short%');
             })->count();
         $maxUploadSizeMb = max(5, (int) SystemSetting::get('max_upload_size_mb', 100));
         $r2Manager = app(R2StorageManager::class);
@@ -118,18 +119,18 @@ class MediaLibraryController extends Controller
 
         $validated = $request->validate([
             'files' => ['required', 'array', 'min:1'],
-            'files.*' => ['required', 'file', 'mimes:' . self::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
+            'files.*' => ['required', 'file', 'extensions:'.self::ALLOWED_EXTENSIONS, "max:{$maxKb}"],
             'folder_id' => ['nullable', 'exists:media_folders,id'],
             'asset_kind' => ['nullable', 'in:auto,image,video,reel'],
             'alt_text' => ['nullable', 'string', 'max:255'],
             'tags' => ['nullable', 'string', 'max:255'],
         ], [
-            'files.*.mimes' => 'Supported formats: JPG, PNG, WebP, GIF, AVIF, and MP4, MOV, WebM videos/reels.',
+            'files.*.extensions' => 'Supported formats: JPG, PNG, WebP, GIF, AVIF, and MP4, MOV, WebM videos/reels.',
             'files.*.max' => "Each media file may not exceed {$maxMb} MB.",
         ]);
 
         $folderId = $validated['folder_id'] ?? null;
-        $rawTags = !empty($validated['tags'])
+        $rawTags = ! empty($validated['tags'])
             ? array_filter(array_map('trim', preg_split('/[,#\s]+/', $validated['tags'])))
             : [];
 
@@ -171,12 +172,12 @@ class MediaLibraryController extends Controller
         if ($request->wantsJson() || $request->expectsJson()) {
             return response()->json([
                 'success' => true,
-                'message' => count($storedAssets) . ' file(s) uploaded cleanly.',
+                'message' => count($storedAssets).' file(s) uploaded cleanly.',
                 'assets' => $storedAssets,
             ]);
         }
 
-        return back()->with('success', count($storedAssets) . ' asset(s) uploaded cleanly.');
+        return back()->with('success', count($storedAssets).' asset(s) uploaded cleanly.');
     }
 
     /**
@@ -215,26 +216,26 @@ class MediaLibraryController extends Controller
         $safeName = basename(str_replace('\\', '/', $validated['original_name']));
         $extension = strtolower(pathinfo($safeName, PATHINFO_EXTENSION));
         $allowedExtensions = explode(',', self::ALLOWED_EXTENSIONS);
-        if (!in_array($extension, $allowedExtensions, true)) {
+        if (! in_array($extension, $allowedExtensions, true)) {
             return response()->json([
                 'message' => 'Supported formats: JPG, PNG, WebP, GIF, AVIF, and MP4, MOV, WebM videos/reels.',
             ], 422);
         }
 
-        $sessionKey = auth()->id() . '_' . $validated['upload_id'];
-        $chunkRoot = storage_path('app' . DIRECTORY_SEPARATOR . 'chunks');
-        $sessionDir = $chunkRoot . DIRECTORY_SEPARATOR . $sessionKey;
+        $sessionKey = auth()->id().'_'.$validated['upload_id'];
+        $chunkRoot = storage_path('app'.DIRECTORY_SEPARATOR.'chunks');
+        $sessionDir = $chunkRoot.DIRECTORY_SEPARATOR.$sessionKey;
         File::ensureDirectoryExists($sessionDir);
 
         $chunkFile = $request->file('chunk');
-        if (!$chunkFile || !$chunkFile->isValid()) {
+        if (! $chunkFile || ! $chunkFile->isValid()) {
             return response()->json(['message' => 'Uploaded chunk payload is invalid or incomplete.'], 422);
         }
 
-        $partPath = $sessionDir . DIRECTORY_SEPARATOR . 'part_' . $chunkIndex;
+        $partPath = $sessionDir.DIRECTORY_SEPARATOR.'part_'.$chunkIndex;
         $srcHandle = @fopen($chunkFile->getRealPath(), 'rb');
         $dstHandle = @fopen($partPath, 'wb');
-        if (!$srcHandle || !$dstHandle) {
+        if (! $srcHandle || ! $dstHandle) {
             if (is_resource($srcHandle)) {
                 fclose($srcHandle);
             }
@@ -249,11 +250,12 @@ class MediaLibraryController extends Controller
 
         if ($chunkIndex < $totalChunks - 1) {
             $accumulatedBytes = 0;
-            foreach (glob($sessionDir . DIRECTORY_SEPARATOR . 'part_*') ?: [] as $existingPart) {
+            foreach (glob($sessionDir.DIRECTORY_SEPARATOR.'part_*') ?: [] as $existingPart) {
                 $accumulatedBytes += (int) (@filesize($existingPart) ?: 0);
             }
             if ($accumulatedBytes > $maxBytes) {
                 $this->cleanupChunkDirectory($sessionDir);
+
                 return response()->json(['message' => "Uploaded chunks exceed the {$maxMb} MB limit."], 422);
             }
 
@@ -264,24 +266,24 @@ class MediaLibraryController extends Controller
             ]);
         }
 
-        return Cache::lock('chunk_assemble_' . $sessionKey, 30)->block(10, function () use ($sessionDir, $sessionKey, $totalChunks, $extension, $maxBytes, $maxMb, $validated, $safeName, $request) {
-            $assembledPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sh_chunk_' . $sessionKey . '.' . $extension;
+        return Cache::lock('chunk_assemble_'.$sessionKey, 30)->block(10, function () use ($sessionDir, $sessionKey, $totalChunks, $extension, $maxBytes, $maxMb, $validated, $safeName, $request) {
+            $assembledPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'sh_chunk_'.$sessionKey.'.'.$extension;
             $shouldCleanupAll = false;
 
             try {
                 $outHandle = @fopen($assembledPath, 'wb');
-                if (!$outHandle) {
+                if (! $outHandle) {
                     throw new \RuntimeException('Could not allocate temporary upload stream.');
                 }
 
                 try {
                     for ($i = 0; $i < $totalChunks; $i++) {
-                        $part = $sessionDir . DIRECTORY_SEPARATOR . 'part_' . $i;
-                        if (!is_file($part)) {
+                        $part = $sessionDir.DIRECTORY_SEPARATOR.'part_'.$i;
+                        if (! is_file($part)) {
                             return response()->json(['message' => "Missing upload chunk #{$i}."], 422);
                         }
                         $inHandle = @fopen($part, 'rb');
-                        if (!$inHandle) {
+                        if (! $inHandle) {
                             throw new \RuntimeException("Unable to read upload chunk #{$i}.");
                         }
                         stream_copy_to_stream($inHandle, $outHandle);
@@ -329,7 +331,7 @@ class MediaLibraryController extends Controller
                 );
 
                 $folderId = $validated['folder_id'] ?? null;
-                $rawTags = !empty($validated['tags'])
+                $rawTags = ! empty($validated['tags'])
                     ? array_filter(array_map('trim', preg_split('/[,#\s]+/', $validated['tags'])))
                     : [];
 
@@ -388,7 +390,7 @@ class MediaLibraryController extends Controller
      */
     private function cleanupChunkDirectory(string $sessionDir): void
     {
-        if (!is_dir($sessionDir)) {
+        if (! is_dir($sessionDir)) {
             return;
         }
 
@@ -398,8 +400,8 @@ class MediaLibraryController extends Controller
                 if ($entry === '.' || $entry === '..') {
                     continue;
                 }
-                $child = $sessionDir . DIRECTORY_SEPARATOR . $entry;
-                if (is_dir($child) && !is_link($child)) {
+                $child = $sessionDir.DIRECTORY_SEPARATOR.$entry;
+                if (is_dir($child) && ! is_link($child)) {
                     $this->cleanupChunkDirectory($child);
                 } else {
                     @unlink($child);
@@ -409,7 +411,7 @@ class MediaLibraryController extends Controller
 
         for ($attempt = 0; $attempt < 3; $attempt++) {
             clearstatcache(true, $sessionDir);
-            if (!is_dir($sessionDir) || @rmdir($sessionDir)) {
+            if (! is_dir($sessionDir) || @rmdir($sessionDir)) {
                 return;
             }
             if (function_exists('gc_collect_cycles')) {
@@ -431,16 +433,16 @@ class MediaLibraryController extends Controller
             'mark_as_reel' => ['nullable', 'boolean'],
         ]);
 
-        $tags = !empty($validated['tags'])
+        $tags = ! empty($validated['tags'])
             ? array_values(array_unique(array_filter(array_map(
                 fn ($t) => Str::lower(trim($t)),
                 preg_split('/[,#\s]+/', $validated['tags'])
             ))))
             : [];
 
-        if ($request->boolean('mark_as_reel') && !in_array('reel', $tags, true)) {
+        if ($request->boolean('mark_as_reel') && ! in_array('reel', $tags, true)) {
             $tags[] = 'reel';
-        } elseif (!$request->boolean('mark_as_reel')) {
+        } elseif (! $request->boolean('mark_as_reel')) {
             $tags = array_values(array_diff($tags, ['reel']));
         }
 
@@ -448,7 +450,7 @@ class MediaLibraryController extends Controller
             'original_name' => trim($validated['original_name']),
             'alt_text' => isset($validated['alt_text']) ? trim($validated['alt_text']) : null,
             'folder_id' => $validated['folder_id'] ?? null,
-            'tags' => !empty($tags) ? $tags : null,
+            'tags' => ! empty($tags) ? $tags : null,
         ]);
 
         if ($request->expectsJson()) {
@@ -506,7 +508,7 @@ class MediaLibraryController extends Controller
 
         $folder = MediaFolder::create([
             'name' => trim($validated['name']),
-            'slug' => Str::slug($validated['name']) . '-' . uniqid(),
+            'slug' => Str::slug($validated['name']).'-'.uniqid(),
             'parent_id' => $validated['parent_id'] ?? null,
             'created_by' => auth()->id(),
         ]);
@@ -530,10 +532,11 @@ class MediaLibraryController extends Controller
 
         $result = $this->mediaManager->deleteAsset($asset);
 
-        if (!$result['success']) {
+        if (! $result['success']) {
             if ($request->expectsJson()) {
                 return response()->json($result, 422);
             }
+
             return back()->with('error', $result['message']);
         }
 
@@ -581,8 +584,8 @@ class MediaLibraryController extends Controller
                 $query->where('mime_type', 'like', 'video/%')
                     ->where(function ($q) {
                         $q->whereColumn('height', '>', 'width')
-                          ->orWhere('tags', 'like', '%reel%')
-                          ->orWhere('tags', 'like', '%short%');
+                            ->orWhere('tags', 'like', '%reel%')
+                            ->orWhere('tags', 'like', '%short%');
                     });
             }
         }
@@ -594,10 +597,64 @@ class MediaLibraryController extends Controller
         if ($search = $request->input('search')) {
             $query->where(function ($q) use ($search) {
                 $q->where('original_name', 'like', "%{$search}%")
-                  ->orWhere('tags', 'like', "%{$search}%");
+                    ->orWhere('tags', 'like', "%{$search}%");
             });
         }
 
         return response()->json($query->take(48)->get());
+    }
+
+    /**
+     * Store an uploaded or frame-captured thumbnail image for an existing MediaAsset (e.g., Video Poster / YouTube Thumbnail).
+     */
+    public function updateThumbnail(Request $request, MediaAsset $asset): JsonResponse
+    {
+        Gate::authorize('create', MediaAsset::class);
+
+        $validated = $request->validate([
+            'thumbnail' => ['required', 'file', 'extensions:jpg,jpeg,png,webp', 'max:5120'],
+        ]);
+
+        $file = $validated['thumbnail'];
+        $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+        if ($ext === 'jpeg') {
+            $ext = 'jpg';
+        }
+
+        $r2 = app(R2StorageManager::class);
+        $diskName = $asset->disk ?: $r2->getActiveDisk();
+        if ($diskName === 'r2') {
+            $r2->applyRuntimeConfig();
+        }
+
+        $thumbName = 'thumb_'.Str::random(18).'.'.$ext;
+        $subDir = trim(dirname((string) $asset->path), '.\\/').'/thumbs';
+        $thumbPath = $file->storeAs($subDir, $thumbName, $diskName);
+        if (! $thumbPath) {
+            return response()->json(['message' => 'Unable to store thumbnail image.'], 500);
+        }
+
+        // Also register as a reusable MediaAsset so YouTubeService & Content thumbnail picker can attach it cleanly
+        $thumbAsset = $this->mediaManager->storeAsset($file, $asset->folder_id, auth()->id(), [
+            'asset_kind' => 'image',
+            'tags' => ['video-thumbnail'],
+            'disk' => $diskName,
+        ]);
+
+        if ($asset->thumbnail_path && $asset->thumbnail_path !== $thumbPath) {
+            try {
+                Storage::disk($diskName)->delete($asset->thumbnail_path);
+            } catch (\Throwable $e) {
+            }
+        }
+
+        $asset->thumbnail_path = $thumbPath;
+        $asset->save();
+
+        return response()->json([
+            'success' => true,
+            'asset' => $asset->fresh(),
+            'thumbnail_asset' => $thumbAsset,
+        ]);
     }
 }

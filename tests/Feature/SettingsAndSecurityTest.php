@@ -2,9 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Models\BlogPost;
+use App\Models\Content;
+use App\Models\MediaAsset;
 use App\Models\PublishingJob;
+use App\Models\SocialAccount;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\Social\R2StorageManager;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
@@ -306,7 +311,7 @@ class SettingsAndSecurityTest extends TestCase
             'action' => 'submit',
         ])->assertRedirect(route('publishing.queue'));
 
-        $post = \App\Models\Content::where('title', 'Auto-Approved Creator Social Dispatch')->firstOrFail();
+        $post = Content::where('title', 'Auto-Approved Creator Social Dispatch')->firstOrFail();
         $this->assertSame('publishing', $post->status);
         $this->assertNotNull($post->approved_at);
         $this->assertDatabaseHas('content_approvals', [
@@ -324,7 +329,7 @@ class SettingsAndSecurityTest extends TestCase
 
         $this->assertSame(
             'published',
-            \App\Models\BlogPost::where('title', 'Creator Auto-Published Ground Dispatch')->value('status')
+            BlogPost::where('title', 'Creator Auto-Published Ground Dispatch')->value('status')
         );
         $this->get('/blogs')->assertSee('Creator Auto-Published Ground Dispatch');
 
@@ -375,7 +380,7 @@ class SettingsAndSecurityTest extends TestCase
             'path_prefix' => '/newsroom/',
         ])->assertSessionHasNoErrors();
 
-        $saved = app(\App\Services\Social\R2StorageManager::class)->getConfig();
+        $saved = app(R2StorageManager::class)->getConfig();
         $this->assertTrue($saved['enabled']);
         $this->assertSame('https://cf9876543210abc.r2.cloudflarestorage.com', $saved['endpoint']);
         $this->assertSame('https://media.fmmedia.in', $saved['public_url']);
@@ -392,13 +397,13 @@ class SettingsAndSecurityTest extends TestCase
             'public_url' => 'https://media.fmmedia.in',
         ])->assertSessionHasNoErrors();
 
-        $reloaded = app(\App\Services\Social\R2StorageManager::class)->getConfig();
+        $reloaded = app(R2StorageManager::class)->getConfig();
         $this->assertSame('fmmedia-prod-v2', $reloaded['bucket']);
         $this->assertSame('r2_super_secret_xyz', $reloaded['secret_access_key']);
 
         // Connection test endpoint probes bucket read/write/delete cleanly without network calls
-        $probeFake = \Illuminate\Support\Facades\Storage::fake('r2_probe');
-        $mock = $this->partialMock(\App\Services\Social\R2StorageManager::class, function ($m) use ($probeFake) {
+        $probeFake = Storage::fake('r2_probe');
+        $mock = $this->partialMock(R2StorageManager::class, function ($m) use ($probeFake) {
             $m->shouldAllowMockingProtectedMethods()
                 ->shouldReceive('buildTransientDisk')
                 ->once()
@@ -411,9 +416,9 @@ class SettingsAndSecurityTest extends TestCase
             'access_key_id' => 'r2_key_002',
             'public_url' => 'https://media.fmmedia.in',
         ])->assertStatus(200)
-          ->assertJson([
-              'success' => true,
-          ]);
+            ->assertJson([
+                'success' => true,
+            ]);
     }
 
     public function test_approvals_desk_supports_super_admin_auto_approve_toggle_and_bulk_approval(): void
@@ -440,17 +445,17 @@ class SettingsAndSecurityTest extends TestCase
             'action' => 'submit',
         ])->assertSessionHasNoErrors();
 
-        $post1 = \App\Models\Content::where('title', 'Creator1 Pending Dispatch')->firstOrFail();
-        $post2 = \App\Models\Content::where('title', 'Creator2 Pending Dispatch')->firstOrFail();
+        $post1 = Content::where('title', 'Creator1 Pending Dispatch')->firstOrFail();
+        $post2 = Content::where('title', 'Creator2 Pending Dispatch')->firstOrFail();
         $this->assertSame('submitted', $post1->status);
         $this->assertSame('submitted', $post2->status);
 
         // Approvals page renders Auto-Approve publishing control & Bulk Approve controls for Super Admin
         $this->actingAs($superAdmin)->get('/approvals')
             ->assertStatus(200)
-            ->assertSee('Auto-approve publishing:')
+            ->assertSee('Editorial review gate is active')
             ->assertSee('Enable auto-approve')
-            ->assertSee('Approve &amp; publish all', false);
+            ->assertSee('Approve all (', false);
 
         // Non-Super-Admin cannot toggle Auto-Approve policy
         $this->actingAs($admin)->post('/approvals/toggle-auto-approve', [
@@ -485,7 +490,7 @@ class SettingsAndSecurityTest extends TestCase
             'action' => 'publish_now',
         ])->assertRedirect(route('publishing.queue'));
 
-        $post3 = \App\Models\Content::where('title', 'Creator Direct Without Manual Approval')->firstOrFail();
+        $post3 = Content::where('title', 'Creator Direct Without Manual Approval')->firstOrFail();
         $this->assertSame('publishing', $post3->status);
     }
 
@@ -520,7 +525,7 @@ class SettingsAndSecurityTest extends TestCase
 
         // Seed one finished social asset on R2 and manually purge via UI action
         Storage::disk('r2')->put('media/images/finished.jpg', 'binary-bytes');
-        $asset = \App\Models\MediaAsset::create([
+        $asset = MediaAsset::create([
             'user_id' => $creator->id,
             'filename' => 'finished.jpg',
             'original_name' => 'finished.jpg',
@@ -530,7 +535,7 @@ class SettingsAndSecurityTest extends TestCase
             'file_size' => 5242880,
             'usage_count' => 1,
         ]);
-        $post = \App\Models\Content::create([
+        $post = Content::create([
             'user_id' => $creator->id,
             'title' => 'Completed Story',
             'default_caption' => 'Done',
@@ -539,8 +544,8 @@ class SettingsAndSecurityTest extends TestCase
             'target_platforms' => ['twitter'],
         ]);
         $post->media()->attach($asset->id, ['sort_order' => 0]);
-        $twitter = \App\Models\SocialAccount::where('platform_slug', 'twitter')->firstOrFail();
-        \App\Models\PublishingJob::create([
+        $twitter = SocialAccount::where('platform_slug', 'twitter')->firstOrFail();
+        PublishingJob::create([
             'content_id' => $post->id,
             'social_account_id' => $twitter->id,
             'platform_slug' => 'twitter',

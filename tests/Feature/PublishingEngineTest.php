@@ -5,12 +5,12 @@ namespace Tests\Feature;
 use App\Jobs\PublishContentToSocialJob;
 use App\Models\Content;
 use App\Models\ContentMedia;
+use App\Models\ContentPlatformVariant;
 use App\Models\MediaAsset;
 use App\Models\PublishingJob;
 use App\Models\SocialAccount;
 use App\Models\SystemSetting;
 use App\Models\User;
-use App\Models\ContentPlatformVariant;
 use App\Services\Social\Platforms\FacebookService;
 use App\Services\Social\Platforms\LinkedInService;
 use App\Services\Social\Platforms\ThreadsService;
@@ -22,6 +22,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class PublishingEngineTest extends TestCase
@@ -167,8 +168,8 @@ class PublishingEngineTest extends TestCase
             'client_secret' => 'li_test_secret',
         ], 'oauth', isEncrypted: true);
 
-        \Illuminate\Support\Facades\Storage::fake('public');
-        \Illuminate\Support\Facades\Storage::disk('public')->put('media/videos/yt-dispatch.mp4', 'youtube-binary-video-stream');
+        Storage::fake('public');
+        Storage::disk('public')->put('media/videos/yt-dispatch.mp4', 'youtube-binary-video-stream');
 
         Http::fake([
             'https://www.googleapis.com/upload/youtube/v3/videos*' => Http::response(['status' => 'ok'], 200, [
@@ -461,15 +462,15 @@ class PublishingEngineTest extends TestCase
             'max_attempts' => 3,
         ]);
 
-        // Queue page renders live runner & Delivery progress UX
+        // Queue page renders live runner & timeline progress UX
         $this->actingAs($admin)->get('/publishing/queue')
             ->assertStatus(200)
-            ->assertSee('Delivery progress')
+            ->assertSee('Publishing queue')
             ->assertSee('publishingQueueMonitor')
             ->assertSee('Queue Live Execution Post');
 
         // Live status endpoint returns progress metadata
-        $statusRes = $this->actingAs($admin)->getJson('/publishing/queue/status?tracked_ids=' . $dueJob->id);
+        $statusRes = $this->actingAs($admin)->getJson('/publishing/queue/status?tracked_ids='.$dueJob->id);
         $statusRes->assertStatus(200)
             ->assertJsonPath('stats.queued', 1)
             ->assertJsonPath('jobs.0.progress_percent', 28);
@@ -583,11 +584,11 @@ class PublishingEngineTest extends TestCase
         ], 'integrations', isEncrypted: true);
 
         $longAvatarUrl = 'https://scontent-bom2-2.xx.fbcdn.net/v/t39.30808-1/257102953_107642041737153_3550185008477166875_n.jpg?'
-            . 'stp=cp0_dst-jpg_s50x50_tt6&_nc_cat=110&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=f907e8'
-            . '&_nc_ohc=rD7IDP592TUQ7kNvwFAwhM8&_nc_oc=' . str_repeat('AbCdEf1234567890', 12)
-            . '&_nc_zt=24&_nc_ht=scontent-bom2-2.xx&edm=AGaHXAAEAAAA&_nc_gid=E6m6gNKl10WeM0a5FT6HQg'
-            . '&_nc_tpa=Q5bMBQJ8f6AGiBb8yevJOra_liYUw9aRTj_nmRF5yX9GolgeDW2lLnt7lMxNqkLdhlWRZJ-cD0LoRaPDMw'
-            . '&oh=00_AQXetzv8RE5OSg3W3G0tTWpBRVJMnOUC3BhFdvqnin8img&oe=6B188310';
+            .'stp=cp0_dst-jpg_s50x50_tt6&_nc_cat=110&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=f907e8'
+            .'&_nc_ohc=rD7IDP592TUQ7kNvwFAwhM8&_nc_oc='.str_repeat('AbCdEf1234567890', 12)
+            .'&_nc_zt=24&_nc_ht=scontent-bom2-2.xx&edm=AGaHXAAEAAAA&_nc_gid=E6m6gNKl10WeM0a5FT6HQg'
+            .'&_nc_tpa=Q5bMBQJ8f6AGiBb8yevJOra_liYUw9aRTj_nmRF5yX9GolgeDW2lLnt7lMxNqkLdhlWRZJ-cD0LoRaPDMw'
+            .'&oh=00_AQXetzv8RE5OSg3W3G0tTWpBRVJMnOUC3BhFdvqnin8img&oe=6B188310';
 
         $this->assertGreaterThan(500, strlen($longAvatarUrl));
 

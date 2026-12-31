@@ -35,4 +35,10 @@ return [
         ],
     ],
 
+    'ffmpeg' => [
+        'enabled' => env('FFMPEG_ENABLED', true),
+        'bin' => env('FFMPEG_BINARY', 'ffmpeg'),
+        'timeout' => (int) env('FFMPEG_TIMEOUT', 120),
+    ],
+
 ];

@@ -10,7 +10,6 @@ use App\Models\Content;
 use App\Models\ContentApproval;
 use App\Models\ContentCategory;
 use App\Models\ContentMedia;
-use App\Models\ContentPlatformVariant;
 use App\Models\ContentStatusHistory;
 use App\Models\HashtagTemplate;
 use App\Models\MediaAsset;
@@ -106,7 +105,7 @@ class DatabaseSeeder extends Seeder
         ];
         foreach ($legacyEmailMap as $oldEmail => $newEmail) {
             $legacyUser = User::where('email', $oldEmail)->first();
-            if ($legacyUser && !User::where('email', $newEmail)->exists()) {
+            if ($legacyUser && ! User::where('email', $newEmail)->exists()) {
                 $legacyUser->update(['email' => $newEmail]);
             }
         }
@@ -485,8 +484,8 @@ class DatabaseSeeder extends Seeder
                 'filename' => 'socialhub-feature-walkthrough.mp4',
                 'original_name' => 'Feature_Speedrun_60s.mp4',
                 'disk' => 'public',
-                'path' => 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=1200&auto=format&fit=crop&q=80',
-                'thumbnail_path' => 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=400&auto=format&fit=crop&q=80',
+                'path' => 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+                'thumbnail_path' => '/images/studio-hero.jpg',
                 'mime_type' => 'video/mp4',
                 'file_size' => 18400000,
                 'width' => 1080,
@@ -693,7 +692,7 @@ class DatabaseSeeder extends Seeder
             'user_id' => $creator2->id,
             'campaign_id' => $campaignQ4->id,
             'category_id' => $catProduct->id,
-            'default_caption' => "Quick 60-second explainer on urban flood sensors and smart stormwater drains across Indian municipalities.",
+            'default_caption' => 'Quick 60-second explainer on urban flood sensors and smart stormwater drains across Indian municipalities.',
             'default_hashtags' => '#IndiaCivic #Shorts #SmartCities #FmmediaReels',
             'internal_notes' => 'Shorts vertical video cut by Aaliya Bhat.',
             'target_platforms' => ['youtube', 'tiktok'],
@@ -776,7 +775,9 @@ class DatabaseSeeder extends Seeder
             $baseMult = 14 - $daysAgo;
 
             foreach ($socialAccounts as $slug => $acc) {
-                if ($slug === 'pinterest') continue;
+                if ($slug === 'pinterest') {
+                    continue;
+                }
                 SocialAnalytic::updateOrCreate([
                     'social_account_id' => $acc->id,
                     'date' => $date,
@@ -976,8 +977,8 @@ class DatabaseSeeder extends Seeder
                 'client_name' => 'Network Originals',
                 'category_label' => 'Original Show',
                 'description' => 'Selected news dispatches, original documentary interviews, and explainers produced inside our integrated media desk over the past year.',
-                'video_url' => 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-                'thumbnail_url' => 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=1200&auto=format&fit=crop&q=80',
+                'video_url' => 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+                'thumbnail_url' => '/images/studio-hero.jpg',
                 'duration' => '01:52',
                 'status' => 'published',
                 'is_featured' => true,
@@ -992,7 +993,7 @@ class DatabaseSeeder extends Seeder
                 'client_name' => 'Daily News Desk',
                 'category_label' => 'Explainer Reel',
                 'description' => 'Fast 60-second vertical explainer showing three quick checks anyone can use to verify breaking viral claims online.',
-                'video_url' => 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+                'video_url' => 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
                 'thumbnail_url' => 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=1200&auto=format&fit=crop&q=80',
                 'duration' => '00:58',
                 'status' => 'published',
@@ -1007,7 +1008,7 @@ class DatabaseSeeder extends Seeder
                 'client_name' => 'Science & Civic Unit',
                 'category_label' => 'Documentary',
                 'description' => 'In-depth video report visiting solar storage stations and grid operators to explain how modern cities stay powered year-round.',
-                'video_url' => 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+                'video_url' => 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
                 'thumbnail_url' => 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?w=1200&auto=format&fit=crop&q=80',
                 'duration' => '03:14',
                 'status' => 'published',

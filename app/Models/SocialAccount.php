@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ShellCache;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -41,6 +42,13 @@ class SocialAccount extends Model
         'refresh_token',
     ];
 
+    protected static function booted(): void
+    {
+        $flush = static fn () => ShellCache::forgetGlobal();
+        static::saved($flush);
+        static::deleted($flush);
+    }
+
     public function platform(): BelongsTo
     {
         return $this->belongsTo(SocialPlatform::class, 'platform_id');
@@ -63,7 +71,9 @@ class SocialAccount extends Model
 
     public function getDecryptedTokenAttribute(): ?string
     {
-        if (!$this->access_token) return null;
+        if (! $this->access_token) {
+            return null;
+        }
         try {
             return decrypt($this->access_token);
         } catch (\Throwable $e) {
@@ -73,7 +83,9 @@ class SocialAccount extends Model
 
     public function getDecryptedRefreshTokenAttribute(): ?string
     {
-        if (!$this->refresh_token) return null;
+        if (! $this->refresh_token) {
+            return null;
+        }
         try {
             return decrypt($this->refresh_token);
         } catch (\Throwable $e) {
@@ -103,4 +115,3 @@ class SocialAccount extends Model
         return $token === null || str_starts_with($token, 'mock_access_token_');
     }
 }
-

@@ -1,236 +1,305 @@
 @extends('layouts.app')
 
-@section('title', 'All Posts')
-@section('page_title', 'All Posts')
+@section('title', 'Content Library')
+@section('page_title', 'Content')
 
 @section('content')
-<div class="space-y-6">
+@php
+    $statusOptions = [
+        ['value' => '', 'label' => 'All statuses'],
+        ['value' => 'draft', 'label' => 'Drafts'],
+        ['value' => 'pending', 'label' => 'Pending approval'],
+        ['value' => 'approved', 'label' => 'Approved'],
+        ['value' => 'scheduled', 'label' => 'Scheduled'],
+        ['value' => 'published', 'label' => 'Published'],
+        ['value' => 'failed', 'label' => 'Failed'],
+    ];
+
+    $platformOptions = [
+        ['value' => '', 'label' => 'All networks'],
+        ['value' => 'instagram', 'label' => 'Instagram'],
+        ['value' => 'facebook', 'label' => 'Facebook'],
+        ['value' => 'linkedin', 'label' => 'LinkedIn'],
+        ['value' => 'youtube', 'label' => 'YouTube'],
+        ['value' => 'tiktok', 'label' => 'TikTok'],
+        ['value' => 'twitter', 'label' => 'X'],
+        ['value' => 'whatsapp', 'label' => 'WhatsApp Status'],
+    ];
+
+    $pageContentIds = $contents->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->values();
+@endphp
+
+<div class="space-y-5 pb-20 md:pb-8"
+     x-data="{
+        view: 'grid',
+        selectedIds: [],
+        pageIds: @js($pageContentIds),
+        toggleSelect(id) {
+            if (this.selectedIds.includes(id)) {
+                this.selectedIds = this.selectedIds.filter(x => x !== id);
+            } else {
+                this.selectedIds.push(id);
+            }
+        },
+        isAllSelected() {
+            return this.pageIds.length > 0 && this.pageIds.every(id => this.selectedIds.includes(id));
+        },
+        isIndeterminate() {
+            return this.selectedIds.length > 0 && !this.isAllSelected();
+        },
+        toggleSelectAllPage() {
+            this.selectedIds = this.isAllSelected() ? [] : [...this.pageIds];
+        },
+        submitBulk(actionName) {
+            if (!this.selectedIds.length) return;
+            this.$refs.contentBulkAction.value = actionName;
+            this.$refs.contentBulkForm.submit();
+        }
+     }">
+
+    <!-- Header -->
     <x-ui.page-header
-        title="Content repository"
-        description="Search, filter, and manage drafts, scheduled broadcasts, and published posts">
+        title="Content library"
+        description="All drafts, queued slots, and published posts across connected channels.">
         <x-slot:actions>
-            <a href="{{ route('content.create') }}" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">
-                <i data-lucide="plus" class="w-4 h-4"></i>
-                <span>Create post</span>
+            <div class="inline-flex items-center gap-1 p-1 rounded-[8px] bg-[#F4F5FF] dark:bg-[#141418] border border-[#E5E7F0] dark:border-[#1E1E24]">
+                <button type="button"
+                        @click="view = 'grid'"
+                        aria-label="Grid view"
+                        class="min-h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        :class="view === 'grid' ? 'bg-white dark:bg-[#0B0B0D] text-primary-ink dark:text-primary-dark-text border border-[#E5E7F0] dark:border-[#24242D]' : 'text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white'">
+                    <x-ui.icon name="layout-grid" class="w-3.5 h-3.5" />
+                    <span>Grid</span>
+                </button>
+                <button type="button"
+                        @click="view = 'list'"
+                        aria-label="List view"
+                        class="min-h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        :class="view === 'list' ? 'bg-white dark:bg-[#0B0B0D] text-primary-ink dark:text-primary-dark-text border border-[#E5E7F0] dark:border-[#24242D]' : 'text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white'">
+                    <x-ui.icon name="list" class="w-3.5 h-3.5" />
+                    <span>List</span>
+                </button>
+            </div>
+
+            <a href="{{ route('content.drafts') }}" class="btn-base btn-secondary btn-sm">
+                <x-ui.icon name="file-edit" class="w-3.5 h-3.5 text-primary-ink dark:text-primary-dark-text" />
+                <span>Drafts</span>
             </a>
+
+            @can('content.create')
+                <a href="{{ route('content.create') }}" class="btn-base btn-primary">
+                    <x-ui.icon name="plus" class="w-4 h-4" />
+                    <span>Create Content</span>
+                </a>
+            @endcan
         </x-slot:actions>
     </x-ui.page-header>
 
-    <!-- Inline Filters Toolbar -->
-    <form action="{{ route('content.index') }}" method="GET" class="hub-card p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center gap-3">
-        <div class="relative flex-1 min-w-0">
-            <i data-lucide="search" class="w-4 h-4 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-            <input type="text"
-                   name="search"
-                   value="{{ request('search') }}"
-                   aria-label="Search posts"
-                   class="form-input pl-9"
-                   placeholder="Search title, caption, or hashtags">
+    <!-- Search & Filter Bar -->
+    <x-ui.filter-bar
+        :action="route('content.index')"
+        searchPlaceholder="Search titles, captions, or hashtags..."
+        :resetHref="route('content.index')"
+        :hasActiveFilter="request()->filled('status') || request()->filled('platform')">
+        <div class="w-full sm:w-44">
+            <x-ui.select
+                name="status"
+                size="sm"
+                placeholder="All statuses"
+                :options="$statusOptions"
+                :value="request('status', '')"
+                :submitOnChange="true" />
         </div>
-
-        <div class="grid grid-cols-2 sm:flex sm:items-center gap-2.5">
-            <select name="status" onchange="this.form.submit()" aria-label="Filter by status" class="form-input sm:w-auto">
-                <option value="">All statuses</option>
-                <option value="draft" {{ request('status') === 'draft' ? 'selected' : '' }}>Draft</option>
-                <option value="pending" {{ request('status') === 'pending' ? 'selected' : '' }}>Pending review</option>
-                <option value="approved" {{ request('status') === 'approved' ? 'selected' : '' }}>Approved</option>
-                <option value="scheduled" {{ request('status') === 'scheduled' ? 'selected' : '' }}>Scheduled</option>
-                <option value="published" {{ request('status') === 'published' ? 'selected' : '' }}>Published</option>
-                <option value="revision_requested" {{ request('status') === 'revision_requested' ? 'selected' : '' }}>Changes requested</option>
-            </select>
-
-            <select name="platform" onchange="this.form.submit()" aria-label="Filter by platform" class="form-input sm:w-auto">
-                <option value="">All platforms</option>
-                <option value="instagram" {{ request('platform') === 'instagram' ? 'selected' : '' }}>Instagram</option>
-                <option value="facebook" {{ request('platform') === 'facebook' ? 'selected' : '' }}>Facebook</option>
-                <option value="linkedin" {{ request('platform') === 'linkedin' ? 'selected' : '' }}>LinkedIn</option>
-                <option value="youtube" {{ request('platform') === 'youtube' ? 'selected' : '' }}>YouTube</option>
-                <option value="tiktok" {{ request('platform') === 'tiktok' ? 'selected' : '' }}>TikTok</option>
-                <option value="twitter" {{ request('platform') === 'twitter' ? 'selected' : '' }}>X</option>
-                <option value="threads" {{ request('platform') === 'threads' ? 'selected' : '' }}>Threads</option>
-                <option value="whatsapp" {{ request('platform') === 'whatsapp' ? 'selected' : '' }}>WhatsApp</option>
-            </select>
-
-            @if(request()->hasAny(['search', 'status', 'platform']))
-                <a href="{{ route('content.index') }}" class="btn-base btn-ghost col-span-2 sm:col-span-1">Reset filters</a>
-            @endif
+        <div class="w-full sm:w-44">
+            <x-ui.select
+                name="platform"
+                size="sm"
+                placeholder="All networks"
+                :options="$platformOptions"
+                :value="request('platform', '')"
+                :submitOnChange="true" />
         </div>
-    </form>
+    </x-ui.filter-bar>
 
     @if($contents->isEmpty())
         <x-ui.empty-state
-            icon="inbox"
-            title="No posts match your filters"
-            description="Adjust your search criteria or start drafting a new social post."
-            :actionHref="route('content.create')"
-            actionLabel="Create post" />
+            icon="layers"
+            title="No content matches this view"
+            description="Adjust your search or status filter, or craft a brand-new post in Content Studio."
+            :actionHref="auth()->user()->can('content.create') ? route('content.create') : null"
+            actionLabel="Create first post" />
     @else
-        <!-- Desktop & Tablet Table -->
-        <div class="hidden md:block hub-card overflow-hidden">
-            <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse">
-                    <thead>
-                        <tr class="border-b border-[#E4E4E7] bg-[#F4F4F5] text-[#52525B] text-[12px] font-medium">
-                            <th class="py-3 px-4">Post</th>
-                            <th class="py-3 px-4">Author</th>
-                            <th class="py-3 px-4">Destinations</th>
-                            <th class="py-3 px-4">Status</th>
-                            <th class="py-3 px-4">Schedule</th>
-                            <th class="py-3 px-4 text-right">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-[#E4E4E7] text-[13px]">
-                        @foreach($contents as $post)
-                        <tr class="hover:bg-[#FFFBEB] transition-colors">
-                            <td class="py-3.5 px-4">
-                                <div class="flex items-center gap-3">
-                                    @if($post->media->first())
-                                        <x-ui.media-thumb :media="$post->media->first()" class="w-10 h-10 rounded-[8px] border border-[#E4E4E7] shrink-0" />
-                                    @else
-                                        <div class="w-10 h-10 rounded-[8px] bg-[#F4F4F5] border border-[#E4E4E7] text-[#52525B] flex items-center justify-center shrink-0">
-                                            <i data-lucide="file-text" class="w-4 h-4"></i>
-                                        </div>
-                                    @endif
-                                    <div class="min-w-0 max-w-xs lg:max-w-md">
-                                        <span class="font-semibold text-[#111114] block truncate">{{ $post->title }}</span>
-                                        <span class="text-[#52525B] block truncate text-[12px] mt-0.5">{{ $post->default_caption }}</span>
-                                    </div>
-                                </div>
-                            </td>
-                            <td class="py-3.5 px-4 whitespace-nowrap">
-                                <div class="flex items-center gap-2">
-                                    <img src="{{ $post->author?->avatar_url }}" alt="" class="w-6 h-6 rounded-full object-cover">
-                                    <span class="font-medium text-[#111114]">{{ $post->author?->name ?? 'Former Staff' }}</span>
-                                </div>
-                            </td>
-                            <td class="py-3.5 px-4">
-                                <div class="flex items-center gap-1 flex-wrap">
-                                    @foreach($post->target_platforms ?? [] as $p)
-                                        <x-ui.platform-badge :platform="$p" />
-                                    @endforeach
-                                </div>
-                            </td>
-                            <td class="py-3.5 px-4 whitespace-nowrap">
-                                <x-ui.status-badge :status="$post->status" />
-                            </td>
-                            <td class="py-3.5 px-4 whitespace-nowrap tabular-nums text-[12px]">
-                                @if($post->published_at)
-                                    <span class="text-[#15803D] font-medium">{{ $post->published_at->format('M d, Y h:i A') }}</span>
-                                @elseif($post->scheduled_at)
-                                    <span class="text-[#A16207] font-semibold">{{ $post->scheduled_at->format('M d, Y h:i A') }}</span>
-                                @else
-                                    <span class="text-[#71717A]">&mdash;</span>
-                                @endif
-                            </td>
-                            <td class="py-3.5 px-4 text-right whitespace-nowrap">
-                                <div class="inline-flex items-center justify-end gap-1.5">
-                                    @can('update', $post)
-                                    <a href="{{ route('content.edit', $post) }}"
-                                       class="btn-icon !w-8 !h-8"
-                                       aria-label="Edit {{ $post->title }}"
-                                       title="Edit post">
-                                        <i data-lucide="edit-2" class="w-4 h-4"></i>
-                                    </a>
-                                    @endcan
-
-                                    @can('delete', $post)
-                                    <form action="{{ route('content.destroy', $post) }}" method="POST" class="inline"
-                                          data-confirm="Delete '{{ $post->title }}' permanently?"
-                                          data-confirm-title="Delete content">
-                                        @csrf
-                                        @method('DELETE')
-                                        <button type="submit"
-                                                class="btn-icon !w-8 !h-8 !text-[#DC2626] hover:!bg-[#FEF2F2] hover:!border-[#FECACA]"
-                                                aria-label="Delete {{ $post->title }}"
-                                                title="Delete post">
-                                            <i data-lucide="trash-2" class="w-4 h-4"></i>
-                                        </button>
-                                    </form>
-                                    @endcan
-                                </div>
-                            </td>
-                        </tr>
-                        @endforeach
-                    </tbody>
-                </table>
-            </div>
-
-            @if($contents->hasPages())
-            <div class="p-4 border-t border-[#E4E4E7] bg-[#F4F4F5]">
-                {{ $contents->links() }}
-            </div>
-            @endif
+        <!-- Selection Strip -->
+        <div class="flex items-center justify-between gap-3 px-1">
+            <x-ui.checkbox ::checked="isAllSelected()"
+                           ::indeterminate.prop="isIndeterminate()"
+                           @change="toggleSelectAllPage()"
+                           label="Select all on page" />
+            <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums">
+                Showing {{ $contents->firstItem() }}–{{ $contents->lastItem() }} of {{ $contents->total() }}
+            </span>
         </div>
 
-        <!-- Mobile Stacked Card List (< md) -->
-        <div class="md:hidden space-y-3">
+        <!-- PRIMARY GRID VIEW -->
+        <div x-show="view === 'grid'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             @foreach($contents as $post)
-            <div class="hub-card p-4 space-y-3">
-                <div class="flex items-start justify-between gap-3">
-                    <div class="flex items-start gap-3 min-w-0">
-                        @if($post->media->first())
-                            <x-ui.media-thumb :media="$post->media->first()" class="w-12 h-12 rounded-[10px] border border-[#E4E4E7] shrink-0" />
-                        @else
-                            <div class="w-12 h-12 rounded-[10px] bg-[#F4F4F5] border border-[#E4E4E7] text-[#52525B] flex items-center justify-center shrink-0">
-                                <i data-lucide="file-text" class="w-4 h-4"></i>
-                            </div>
-                        @endif
-                        <div class="min-w-0">
-                            <h3 class="text-[14px] font-semibold text-[#111114] line-clamp-1">{{ $post->title }}</h3>
-                            <p class="text-[12px] text-[#52525B] line-clamp-2 mt-0.5">{{ $post->default_caption }}</p>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <x-ui.status-badge :status="$post->status" />
-                    @foreach($post->target_platforms ?? [] as $p)
-                        <x-ui.platform-badge :platform="$p" />
-                    @endforeach
-                </div>
-
-                <div class="pt-3 border-t border-[#E4E4E7] flex items-center justify-between gap-2 text-[12px] text-[#52525B]">
-                    <div class="min-w-0">
-                        <span class="block truncate font-medium text-[#111114]">{{ $post->author?->name ?? 'Former Staff' }}</span>
-                        <span class="tabular-nums">
-                            @if($post->published_at)
-                                {{ $post->published_at->format('M d, h:i A') }}
-                            @elseif($post->scheduled_at)
-                                {{ $post->scheduled_at->format('M d, h:i A') }}
+                @php
+                    $firstMedia = $post->media->first();
+                    $formatLabel = match ($post->content_type) {
+                        'video_post' => 'Video',
+                        'story_status' => 'Story',
+                        'carousel' => 'Carousel',
+                        default => 'Image',
+                    };
+                @endphp
+                <article class="hub-card overflow-hidden flex flex-col justify-between transition-colors hover:border-primary-border dark:hover:border-primary/45 group"
+                         :class="selectedIds.includes({{ $post->id }}) ? 'ring-2 ring-primary border-primary' : ''">
+                    <div class="relative aspect-[16/10] bg-[#F9F9FE] dark:bg-[#121215] border-b border-[#E5E7F0] dark:border-[#1E1E24] overflow-hidden">
+                        <a href="{{ route('content.edit', $post) }}" class="block w-full h-full">
+                            @if($firstMedia)
+                                <x-ui.media-thumb :media="$firstMedia" class="w-full h-full transition-transform duration-200 group-hover:scale-[1.02]" />
                             @else
-                                Unscheduled
+                                <div class="w-full h-full flex flex-col items-center justify-center text-[#5D6078] dark:text-[#A1A1AA] gap-1.5">
+                                    <x-ui.icon name="file-text" class="w-5 h-5 text-primary/55" />
+                                    <span class="text-[11.5px] font-normal">Text post</span>
+                                </div>
                             @endif
+                        </a>
+
+                        <div class="absolute top-2.5 left-2.5 z-10 rounded-[6px] bg-white/95 dark:bg-black/85 p-1 transition-opacity"
+                             :class="selectedIds.includes({{ $post->id }}) ? 'opacity-100 ring-1 ring-primary' : 'sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100'">
+                            <x-ui.checkbox ::checked="selectedIds.includes({{ $post->id }})"
+                                           @change="toggleSelect({{ $post->id }})"
+                                           aria-label="Select post {{ $post->id }}" />
+                        </div>
+
+                        <span class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-[5px] bg-[#1D1E2C]/80 text-white text-[11px] font-medium">
+                            {{ $formatLabel }}{{ $post->media->count() > 1 ? ' · ' . $post->media->count() : '' }}
                         </span>
                     </div>
 
-                    <div class="flex items-center gap-2 shrink-0">
-                        @can('delete', $post)
-                        <form action="{{ route('content.destroy', $post) }}" method="POST"
-                              data-confirm="Delete '{{ $post->title }}' permanently?"
-                              data-confirm-title="Delete content">
-                            @csrf
-                            @method('DELETE')
-                            <button type="submit" class="btn-icon" aria-label="Delete {{ $post->title }}">
-                                <i data-lucide="trash-2" class="w-4 h-4 text-[#DC2626]"></i>
-                            </button>
-                        </form>
-                        @endcan
-                        @can('update', $post)
-                        <a href="{{ route('content.edit', $post) }}" class="btn-base btn-secondary btn-mobile-touch">
-                            Edit
-                        </a>
-                        @endcan
-                    </div>
-                </div>
-            </div>
-            @endforeach
+                    <div class="p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <x-ui.status-badge :status="$post->status" />
+                                <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums">
+                                    {{ optional($post->scheduled_at)->format('M j, H:i') ?? $post->updated_at->diffForHumans(short: true) }}
+                                </span>
+                            </div>
 
-            @if($contents->hasPages())
-            <div class="pt-2">
-                {{ $contents->links() }}
-            </div>
-            @endif
+                            <a href="{{ route('content.edit', $post) }}" class="text-[14.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] hover:text-primary dark:hover:text-primary-dark-text transition-colors inline-flex items-center min-h-[24px] leading-snug line-clamp-1">
+                                {{ $post->title ?: Str::limit($post->default_caption ?: 'Untitled creation', 52) }}
+                            </a>
+
+                            @if($post->default_caption)
+                                <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] line-clamp-2 leading-relaxed">{{ $post->default_caption }}</p>
+                            @endif
+                        </div>
+
+                        <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                @forelse(($post->target_platforms ?? []) as $p)
+                                    <x-ui.platform-badge :platform="$p" />
+                                @empty
+                                    <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">No channels</span>
+                                @endforelse
+                            </div>
+
+                            <div class="flex items-center gap-1 shrink-0">
+                                @can('content.create')
+                                    <x-ui.icon-button icon="copy" label="Duplicate" :href="route('content.create', ['duplicate_from' => $post->id])" />
+                                @endcan
+                                @can('update', $post)
+                                    <x-ui.icon-button icon="edit-2" label="Edit" :href="route('content.edit', $post)" tone="primary" />
+                                @endcan
+                                @can('delete', $post)
+                                    <form action="{{ route('content.destroy', $post) }}" method="POST" data-confirm="Delete this post permanently?" data-confirm-type="danger">
+                                        @csrf
+                                        @method('DELETE')
+                                        <x-ui.icon-button type="submit" icon="trash-2" label="Delete" tone="danger" />
+                                    </form>
+                                @endcan
+                            </div>
+                        </div>
+                    </div>
+                </article>
+            @endforeach
         </div>
+
+        <!-- COMPACT LIST VIEW -->
+        <div x-show="view === 'list'" x-cloak class="hub-card overflow-hidden">
+            <div class="divide-y divide-[#E5E7F0] dark:divide-[#1E1E24]">
+                @foreach($contents as $post)
+                    @php $firstMedia = $post->media->first(); @endphp
+                    <div class="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-[#F9F9FE] dark:hover:bg-[#141418] transition-colors">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <x-ui.checkbox ::checked="selectedIds.includes({{ $post->id }})"
+                                           @change="toggleSelect({{ $post->id }})"
+                                           aria-label="Select post {{ $post->id }}"
+                                           wrapperClass="shrink-0" />
+                            <div class="w-11 h-11 rounded-[8px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215] shrink-0 overflow-hidden">
+                                @if($firstMedia)
+                                    <x-ui.media-thumb :media="$firstMedia" class="w-full h-full" />
+                                @else
+                                    <div class="w-full h-full flex items-center justify-center text-[#5D6078] dark:text-[#A1A1AA]"><x-ui.icon name="file-text" class="w-4 h-4" /></div>
+                                @endif
+                            </div>
+                            <div class="min-w-0">
+                                <a href="{{ route('content.edit', $post) }}" class="text-[14px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] hover:text-primary dark:hover:text-primary-dark-text inline-flex items-center min-h-[24px] truncate max-w-full">
+                                    {{ $post->title ?: Str::limit($post->default_caption ?: 'Untitled creation', 60) }}
+                                </a>
+                                <div class="flex flex-wrap items-center gap-2 mt-1">
+                                    <x-ui.status-badge :status="$post->status" />
+                                    <span class="inline-flex items-center gap-1.5 text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">
+                                        <x-ui.avatar :user="$post->author" :name="$post->author?->name ?? 'Studio'" size="xs" rounded="rounded-full" />
+                                        <span>{{ $post->author?->name ?? 'Studio' }} &middot; {{ $post->updated_at->diffForHumans() }}</span>
+                                    </span>
+                                    @foreach(($post->target_platforms ?? []) as $p)
+                                        <x-ui.platform-badge :platform="$p" />
+                                    @endforeach
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center gap-1.5 shrink-0 justify-end">
+                            @can('content.create')
+                                <a href="{{ route('content.create', ['duplicate_from' => $post->id]) }}" class="btn-base btn-secondary btn-sm">Duplicate</a>
+                            @endcan
+                            @can('update', $post)
+                                <a href="{{ route('content.edit', $post) }}" class="btn-base btn-soft btn-sm">Open Studio</a>
+                            @endcan
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+
+        <div class="pt-2">
+            {{ $contents->links() }}
+        </div>
+
+        <x-ui.bulk-bar select-all-expr="toggleSelectAllPage()" all-selected-expr="isAllSelected()">
+            <form x-ref="contentBulkForm" action="{{ route('content.bulk') }}" method="POST" class="flex flex-wrap items-center gap-1.5">
+                @csrf
+                <input type="hidden" name="action" x-ref="contentBulkAction" value="submit">
+                <template x-for="id in selectedIds" :key="'cb-' + id">
+                    <input type="hidden" name="content_ids[]" :value="id">
+                </template>
+                <button type="button" @click="submitBulk('submit')" class="px-3 py-1.5 rounded-[7px] bg-[#00865A] hover:opacity-90 text-[11.5px] font-medium cursor-pointer">
+                    Submit / Queue
+                </button>
+                <button type="button" @click="submitBulk('draft')" class="px-3 py-1.5 rounded-[7px] bg-white/15 hover:bg-white/25 text-[11.5px] font-medium cursor-pointer">
+                    Move to Draft
+                </button>
+                <x-ui.hold-button label="Hold to delete"
+                                  holding-label="Keep holding..."
+                                  done-label="Deleting..."
+                                  icon="trash-2"
+                                  variant="danger"
+                                  :duration="850"
+                                  @hold-confirmed="submitBulk('delete')" />
+            </form>
+        </x-ui.bulk-bar>
     @endif
 </div>
 @endsection

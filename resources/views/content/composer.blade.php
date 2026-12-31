@@ -1,162 +1,413 @@
 @extends('layouts.app')
 
+@push('head_scripts')
+    @vite(['resources/js/content-studio.js'])
+@endpush
+
 @php
-    $isEdit = isset($content);
-    $seedSource = $content ?? ($duplicateSource ?? null);
-    $pageTitle = $isEdit ? 'Edit post' : 'Content studio';
-    $selectedPlatforms = old('target_platforms', $seedSource ? $seedSource->target_platforms : ['instagram', 'linkedin', 'twitter']);
-    $selectedMediaIds = old('media_ids', $seedSource ? $seedSource->media->pluck('id')->toArray() : []);
-    $isCreator = auth()->user()->hasRole('Creator');
+    $user = auth()->user();
+    $isEdit = $content !== null;
+    $seedSource = $content ?? $duplicateSource;
+    $isAdminOrSuper = $user->hasAnyRole(['Super Admin', 'Admin']);
     $autoApproveEnabled = \App\Models\SystemSetting::isAutoApproveEnabled();
-    $canDirectPublish = !$isCreator || $autoApproveEnabled;
-
-    $allSlugs = ['instagram', 'facebook', 'linkedin', 'youtube', 'twitter', 'tiktok', 'threads', 'whatsapp'];
+    $canDirectPublish = $isAdminOrSuper || $autoApproveEnabled;
     $defaultCategorySelection = old('category_id', $seedSource ? $seedSource->category_id : ($defaultCategoryId ?? ''));
+    $formatSpecs = $formatSpecs ?? \App\Services\Social\PlatformCompatibilityMatrix::getFormatSpecs();
+    $timezone = $activeTimezone ?? 'Asia/Kolkata';
 
-    $initialVariants = [];
-    foreach ($allSlugs as $pSlug) {
-        $existingVar = $seedSource ? $seedSource->getVariant($pSlug) : null;
-        $existingSettings = is_array($existingVar?->platform_settings) ? $existingVar->platform_settings : [];
-        $oldVar = old("variants.{$pSlug}", []);
-        $oldSettings = is_array($oldVar['settings'] ?? null) ? $oldVar['settings'] : [];
+    $accountsPayload = ($allAccounts ?? collect())->map(function ($a) {
+        return [
+            'id' => (int) $a->id,
+            'platform_slug' => $a->platform_slug,
+            'platform_name' => $a->platform?->name ?? ucfirst($a->platform_slug),
+            'account_name' => $a->account_name,
+            'account_username' => $a->account_username,
+            'account_avatar' => $a->account_avatar,
+            'connection_status' => $a->connection_status,
+            'is_demo_placeholder' => method_exists($a, 'isDemoToken') ? (bool) $a->isDemoToken() : false,
+            'capabilities' => $a->capabilities ?? [],
+            'last_synced' => $a->last_synced_at?->diffForHumans(),
+        ];
+    })->values();
 
-        $mergedSettings = array_merge([
-            'post_type' => $pSlug === 'instagram' ? 'feed' : 'standard',
-            'first_comment' => '',
-            'location' => '',
-            'link_url' => '',
-            'privacy' => $pSlug === 'tiktok' ? 'PUBLIC_TO_EVERYONE' : 'public',
-            'category_id' => '25',
-            'tags' => '',
-            'made_for_kids' => false,
-            'visibility' => 'PUBLIC',
-            'disable_reshare' => false,
-            'reply_settings' => 'everyone',
-            'allow_comments' => true,
-            'allow_duet' => true,
-            'allow_stitch' => true,
-            'reply_control' => 'everyone',
-            'topic_tag' => '',
-            'link_attachment' => '',
-            'recipient' => '',
-            'cta_url' => '',
-            'broadcast_mode' => 'media_caption',
-        ], $existingSettings, $oldSettings);
+    $assetSerializer = function ($m) {
+        return [
+            'id' => (int) $m->id,
+            'original_name' => $m->original_name,
+            'mime_type' => $m->mime_type,
+            'url' => $m->url,
+            'thumbnail_url' => $m->thumbnail_url,
+            'has_thumbnail_image' => (bool) $m->has_thumbnail_image,
+            'is_video' => (bool) $m->is_video,
+            'is_reel' => (bool) $m->is_reel,
+            'is_purged' => (bool) $m->is_purged,
+            'width' => $m->width,
+            'height' => $m->height,
+            'duration_seconds' => $m->duration_seconds,
+            'formatted_size' => $m->formatted_size,
+        ];
+    };
 
-        foreach (['made_for_kids', 'disable_reshare', 'allow_comments', 'allow_duet', 'allow_stitch'] as $boolKey) {
-            $mergedSettings[$boolKey] = filter_var($mergedSettings[$boolKey] ?? false, FILTER_VALIDATE_BOOLEAN);
+    $seedMediaModels = $seedSource && $seedSource->relationLoaded('media')
+        ? $seedSource->media
+        : ($preselectedMedia ?? collect());
+
+    if ($seedMediaModels->isEmpty() && isset($preselectedMedia) && $preselectedMedia->isNotEmpty()) {
+        $seedMediaModels = $preselectedMedia;
+    }
+
+    $initialMedia = $seedMediaModels->map($assetSerializer)->values();
+    $initialLibrary = ($mediaAssets ?? collect())->map($assetSerializer)->values();
+
+    $initialSlideMeta = [];
+    foreach ($seedMediaModels as $sm) {
+        $pivotMeta = [];
+        if (isset($sm->pivot) && isset($sm->pivot->slide_meta)) {
+            $pivotMeta = is_string($sm->pivot->slide_meta)
+                ? (json_decode($sm->pivot->slide_meta, true) ?: [])
+                : (is_array($sm->pivot->slide_meta) ? $sm->pivot->slide_meta : []);
         }
-
-        $initialVariants[$pSlug] = [
-            'custom_title' => $oldVar['custom_title'] ?? ($existingVar?->custom_title ?? ''),
-            'custom_caption' => $oldVar['custom_caption'] ?? ($existingVar?->custom_caption ?? ''),
-            'custom_hashtags' => $oldVar['custom_hashtags'] ?? ($existingVar?->custom_hashtags ?? ''),
-            'settings' => $mergedSettings,
+        $initialSlideMeta[(string) $sm->id] = [
+            'caption' => old("slide_meta.{$sm->id}.caption", $pivotMeta['caption'] ?? ''),
+            'alt' => old("slide_meta.{$sm->id}.alt", $pivotMeta['alt'] ?? ($sm->alt_text ?? '')),
+            'crop_preset' => old("slide_meta.{$sm->id}.crop_preset", $pivotMeta['crop_preset'] ?? 'original'),
         ];
     }
 
-    $accountMeta = [];
-    foreach ($allSlugs as $pSlug) {
-        $acc = isset($accountsByPlatform) ? $accountsByPlatform->get($pSlug) : null;
-        $accountMeta[$pSlug] = $acc ? [
-            'name' => $acc->account_name,
-            'username' => $acc->account_username,
-            'status' => $acc->connection_status,
-            'avatar' => $acc->account_avatar,
-        ] : null;
+    $oldStudioMeta = old('studio_meta', $seedSource?->studio_meta ?? []);
+    $initialTrim = [
+        'start' => (float) ($oldStudioMeta['video_trim']['start'] ?? 0),
+        'end' => (float) ($oldStudioMeta['video_trim']['end'] ?? 0),
+    ];
+
+    $requestedType = request('type');
+    $inferredContentType = old(
+        'content_type',
+        $seedSource?->content_type ?: (match ($requestedType) {
+            'image_post', 'video_post', 'story_status', 'carousel' => $requestedType,
+            'story', 'status' => 'story_status',
+            default => null,
+        })
+    );
+    if (!$inferredContentType) {
+        $videoCount = $seedMediaModels->where('is_video', true)->count();
+        $totalCount = $seedMediaModels->count();
+        if ($videoCount > 0) {
+            $inferredContentType = 'video_post';
+        } elseif ($totalCount > 1) {
+            $inferredContentType = 'carousel';
+        } else {
+            $inferredContentType = 'image_post';
+        }
     }
 
-    $initialMedia = $seedSource ? $seedSource->media : ($preselectedMedia ?? collect());
-    if (!empty($selectedMediaIds) && $initialMedia->isEmpty()) {
-        $initialMedia = \App\Models\MediaAsset::whereIn('id', $selectedMediaIds)->get();
+    $requestedPlatform = request('platform');
+    $oldAccountIds = old('target_account_ids');
+    if (is_array($oldAccountIds)) {
+        $seedAccountIds = array_values(array_unique(array_map('intval', $oldAccountIds)));
+    } elseif ($seedSource && !empty($seedSource->target_account_ids)) {
+        $seedAccountIds = array_values(array_unique(array_map('intval', $seedSource->target_account_ids)));
+    } elseif ($seedSource && !empty($seedSource->target_platforms)) {
+        $seedAccountIds = ($allAccounts ?? collect())
+            ->whereIn('platform_slug', $seedSource->target_platforms)
+            ->pluck('id')
+            ->map('intval')
+            ->values()
+            ->all();
+    } elseif ($requestedPlatform) {
+        $seedAccountIds = ($allAccounts ?? collect())
+            ->where('platform_slug', $requestedPlatform)
+            ->pluck('id')
+            ->map('intval')
+            ->values()
+            ->all();
+    } else {
+        $seedAccountIds = ($allAccounts ?? collect())
+            ->whereIn('connection_status', ['connected', 'expiring'])
+            ->filter(fn ($a) => $a->platform_slug !== 'whatsapp' || $inferredContentType === 'story_status')
+            ->pluck('id')
+            ->map('intval')
+            ->take(4)
+            ->values()
+            ->all();
     }
-    $selectedMediaPayload = $initialMedia->map(fn($m) => [
-        'id' => $m->id,
-        'original_name' => $m->original_name,
-        'url' => $m->url,
-        'thumbnail_url' => $m->thumbnail_url,
-        'has_thumbnail_image' => (bool) $m->has_thumbnail_image,
-        'is_video' => (bool) $m->is_video,
-        'is_reel' => (bool) $m->is_reel,
-        'is_purged' => (bool) $m->is_purged,
-        'aspect_label' => $m->aspect_label ?? ($m->is_reel ? '9:16 Vertical' : ($m->is_video ? '16:9 Video' : 'Image')),
-    ])->values()->all();
+
+    $initialStoryFocus = old('studio_meta.story_focus', $oldStudioMeta['story_focus'] ?? null);
+    if (!$initialStoryFocus) {
+        if ($requestedType === 'status' || $requestedPlatform === 'whatsapp') {
+            $initialStoryFocus = 'status';
+        } elseif ($inferredContentType === 'story_status') {
+            $selSlugs = ($allAccounts ?? collect())->whereIn('id', $seedAccountIds)->pluck('platform_slug')->all();
+            $initialStoryFocus = (!empty($selSlugs) && count(array_diff($selSlugs, ['whatsapp'])) === 0) ? 'status' : 'story';
+        } else {
+            $initialStoryFocus = 'story';
+        }
+    }
+
+    $platformDefaults = [
+        'instagram' => ['post_type' => 'auto', 'location' => '', 'first_comment' => '', 'collaborator' => ''],
+        'facebook' => ['post_type' => 'auto', 'link_url' => '', 'first_comment' => ''],
+        'whatsapp' => ['whatsapp_mode' => 'status', 'recipient' => '', 'broadcast_mode' => 'status', 'cta_url' => ''],
+        'youtube' => ['post_type' => 'standard', 'privacy' => 'public', 'category' => '25', 'tags' => '', 'made_for_kids' => '0'],
+        'linkedin' => ['visibility' => 'PUBLIC', 'first_comment' => ''],
+        'tiktok' => ['privacy' => 'PUBLIC_TO_EVERYONE', 'allow_comments' => true, 'allow_duet' => true, 'allow_stitch' => true],
+        'twitter' => ['reply_settings' => 'everyone'],
+        'threads' => ['topic_tag' => '', 'reply_control' => 'everyone', 'link_attachment' => ''],
+    ];
+
+    $existingVariants = $seedSource && $seedSource->relationLoaded('platformVariants')
+        ? $seedSource->platformVariants
+        : collect();
+
+    $initialVariants = [];
+    $initialLockedAccounts = [];
+
+    foreach ($allAccounts ?? [] as $acc) {
+        $key = 'account_' . $acc->id;
+        $slug = $acc->platform_slug;
+        $saved = $existingVariants->firstWhere('social_account_id', $acc->id)
+            ?? $existingVariants->first(fn ($v) => $v->platform_slug === $slug && empty($v->social_account_id))
+            ?? $existingVariants->firstWhere('platform_slug', $slug);
+
+        $oldVar = old("variants.{$key}") ?: old("variants.{$slug}") ?: [];
+        $savedSettings = $saved?->platform_settings ?? [];
+        $mergedSettings = array_merge($platformDefaults[$slug] ?? [], $savedSettings, $oldVar['settings'] ?? []);
+
+        $customTitle = $oldVar['custom_title'] ?? ($saved?->custom_title ?? '');
+        $customCaption = $oldVar['custom_caption'] ?? ($saved?->custom_caption ?? '');
+        $customHashtags = $oldVar['custom_hashtags'] ?? ($saved?->custom_hashtags ?? '');
+
+        $initialVariants[$key] = [
+            'custom_title' => $customTitle,
+            'custom_caption' => $customCaption,
+            'custom_hashtags' => $customHashtags,
+            'settings' => $mergedSettings,
+        ];
+
+        if ($customTitle !== '' || $customCaption !== '' || $customHashtags !== '') {
+            $initialLockedAccounts[(string) $acc->id] = true;
+        }
+    }
+
+    $initialThumbAsset = $seedSource?->thumbnailMedia ? $assetSerializer($seedSource->thumbnailMedia) : null;
+    $prefillDateParam = (string) request()->query('date', '');
+    $prefillSchedule = preg_match('/^\d{4}-\d{2}-\d{2}$/', $prefillDateParam) ? ($prefillDateParam . 'T10:00') : '';
+    $initialScheduleValue = old('scheduled_at')
+        ?? ($seedSource?->scheduled_at ? $seedSource->scheduled_at->copy()->timezone($timezone)->format('Y-m-d\TH:i') : $prefillSchedule);
+    $initialTitle = old('title', $seedSource ? ($duplicateSource ? $seedSource->title . ' (Copy)' : $seedSource->title) : '');
+    $initialCaption = old('default_caption', $seedSource?->default_caption ?? '');
+    $initialHashtags = old('default_hashtags', $seedSource?->default_hashtags ?? '');
+    $hasTwitterAccount = ($allAccounts ?? collect())->contains('platform_slug', 'twitter');
+    $hasThreadsAccount = ($allAccounts ?? collect())->contains('platform_slug', 'threads');
+    $hasWhatsappAccount = ($allAccounts ?? collect())->contains('platform_slug', 'whatsapp');
+
+    $allSlugs = ($allAccounts ?? collect())->pluck('platform_slug')->unique()->values()->all();
+    $hasAnyAccounts = count($allSlugs) > 0;
+    $supportsFormat = [
+        'image_post' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['image_post']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
+        'video_post' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['video_post']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
+        'story' => !$hasAnyAccounts || count(array_intersect($allSlugs, ['instagram', 'facebook'])) > 0,
+        'status' => in_array('whatsapp', $allSlugs, true),
+        'carousel' => !$hasAnyAccounts || collect($allSlugs)->contains(fn ($s) => ($formatSpecs['carousel']['platforms'][$s]['mode'] ?? 'unsupported') !== 'unsupported'),
+    ];
+    $enabledFormatCount = collect($supportsFormat)->filter()->count();
+
+    $campOpts = ['' => 'No campaign'];
+    foreach ($campaigns as $camp) { $campOpts[(string) $camp->id] = $camp->name; }
+    $catOpts = ['' => 'Select category'];
+    foreach ($categories as $cat) { $catOpts[(string) $cat->id] = $cat->name; }
+
+    $studioBootConfig = [
+        'contentType' => $inferredContentType,
+        'storyFocus' => $initialStoryFocus,
+        'initialStep' => $errors->any() ? 4 : ($isEdit || $duplicateSource ? 4 : 1),
+        'accounts' => $accountsPayload,
+        'formatSpecs' => $formatSpecs,
+        'selectedAccountIds' => $seedAccountIds,
+        'initialMedia' => $initialMedia,
+        'libraryAssets' => $initialLibrary,
+        'initialSlideMeta' => $initialSlideMeta,
+        'initialVariants' => $initialVariants,
+        'initialLockedAccounts' => $initialLockedAccounts,
+        'masterTitle' => $initialTitle,
+        'masterCaption' => $initialCaption,
+        'masterHashtags' => $initialHashtags,
+        'thumbnailMediaId' => old('thumbnail_media_id', $seedSource?->thumbnail_media_id),
+        'thumbnailAsset' => $initialThumbAsset,
+        'videoTrim' => $initialTrim,
+        'ffmpegAvailable' => (bool) ($ffmpegAvailable ?? false),
+        'maxUploadSizeMb' => (int) ($maxUploadSizeMb ?? 100),
+        'userId' => (int) ($user->id ?? 0),
+        'contentId' => $content?->id,
+        'hasValidationErrors' => $errors->any(),
+        'scheduledAt' => $initialScheduleValue,
+        'compatibilityUrl' => route('content.compatibility-check'),
+        'mediaListUrl' => route('media.api.list'),
+        'thumbnailUploadUrlTemplate' => route('media.thumbnail', ['asset' => '__ID__']),
+        'csrfToken' => csrf_token(),
+        'isEdit' => $isEdit,
+    ];
 @endphp
 
-@section('title', $pageTitle)
-@section('page_title', $pageTitle)
+@section('title', $isEdit ? 'Edit Post — Content Studio' : 'Content Studio')
+@section('page_title', $isEdit ? 'Edit Post' : 'Content Studio')
 
 @section('content')
-<div x-data="contentComposer()"
-     x-init="init()"
-     @keydown.ctrl.s.prevent="submitForm('draft')"
-     @keydown.meta.s.prevent="submitForm('draft')"
-     class="space-y-5 sm:space-y-6">
+<script>window.__fmContentStudioBoot = @json($studioBootConfig, JSON_HEX_TAG | JSON_HEX_AMP);</script>
+<div class="w-full max-w-[1180px] mx-auto space-y-5 pb-24 md:pb-8 relative"
+     x-data="contentComposer(window.__fmContentStudioBoot)"
+     @paste.window="handleWindowPaste($event)"
+     @dragenter.window="onWindowDragEnter($event)"
+     @dragover.window.prevent="onWindowDragOver($event)"
+     @dragleave.window="onWindowDragLeave($event)"
+     @drop.window.prevent="onWindowDrop($event)">
 
-    <!-- Enterprise Studio Action Header -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E4E4E7]">
-        <div class="flex flex-wrap items-center gap-2.5">
-            @if($isEdit)
-                <x-ui.status-badge :status="$content->status" />
-            @elseif(isset($duplicateSource) && $duplicateSource)
-                <span class="px-2.5 py-1 rounded-[8px] bg-[#FEF9C3] text-[#854D0E] text-[12px] font-semibold">Duplicated Draft</span>
-            @endif
-            <span class="text-[13px] text-[#52525B]">Multi-channel publishing studio &bull; <span class="font-medium text-[#111114]" x-text="selectedPlatforms.length + ' channels'"></span></span>
-            <span x-show="isDirty" x-cloak class="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#A16207]">
-                <span class="w-1.5 h-1.5 rounded-full bg-[#EAB308]"></span> Unsaved changes (Ctrl+S)
-            </span>
-            <span x-show="!isDirty && {{ $isEdit ? 'true' : 'false' }}" class="text-[12px] text-[#71717A]">
-                Saved
-            </span>
+    <!-- Whole-Window File Drop Curtain -->
+    <div x-show="windowDragActive"
+         x-cloak
+         x-transition:enter="transition ease-out duration-150"
+         x-transition:enter-start="opacity-0"
+         x-transition:enter-end="opacity-100"
+         class="fixed inset-0 z-40 bg-[#1D1E2C]/55 backdrop-blur-[1px] flex items-center justify-center p-4 sm:p-8 pointer-events-none">
+        <div class="w-full max-w-sm bg-white dark:bg-[#0B0B0D] rounded-[12px] border-2 border-dashed border-primary p-7 text-center space-y-3" style="box-shadow: var(--shadow-dialog);">
+            <div class="w-11 h-11 rounded-[10px] bg-primary-soft dark:bg-primary/15 text-primary-ink dark:text-primary-dark-text mx-auto flex items-center justify-center border border-primary-border dark:border-primary/35">
+                <x-ui.icon name="upload-cloud" class="w-5 h-5" />
+            </div>
+            <p class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Drop media into Studio</p>
+            <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]" x-text="activeFormatLabel()"></p>
         </div>
+    </div>
 
-        <div class="hidden lg:flex items-center gap-2.5 shrink-0">
-            @if($isCreator && $autoApproveEnabled)
-                <span class="px-2.5 py-1 rounded-[8px] bg-[#DCFCE7] text-[#15803D] text-[12px] font-semibold">Auto-approve active</span>
-            @endif
-            @if($isEdit)
-                <a href="{{ route('content.create', ['duplicate_from' => $content->id]) }}" class="btn-base btn-ghost btn-sm" title="Clone into a new post">
-                    <i data-lucide="copy" class="w-4 h-4"></i>
-                    <span>Duplicate</span>
+    <!-- Top Studio Chrome & 6-Step Chronological Progress Header -->
+    <div class="hub-card overflow-hidden">
+        <div class="px-4 sm:px-6 py-4 border-b border-[#E5E7F0] dark:border-[#1E1E24] flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#0B0B0D]">
+            <div class="flex items-center gap-3 min-w-0">
+                <a href="{{ route('content.index') }}"
+                   class="w-9 h-9 rounded-[9px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215] hover:bg-primary-soft dark:hover:bg-primary/15 hover:border-primary-border hover:text-primary dark:hover:text-primary-dark-text flex items-center justify-center text-[#1D1E2C] dark:text-[#F4F4F6] shrink-0 transition-colors"
+                   title="Back to Content Library"
+                   aria-label="Back to Content Library">
+                    <x-ui.icon name="arrow-left" size="md" />
                 </a>
-            @endif
-            <a href="{{ route('content.index') }}" class="btn-base btn-secondary">Cancel</a>
-            <button type="button" @click="submitForm('draft')" :disabled="submitting" class="btn-base btn-outline">
-                Save draft
-            </button>
-            @if(!$canDirectPublish)
-                <button type="button" @click="submitForm('submit')" :disabled="submitting" class="btn-base btn-primary">
-                    <i data-lucide="send" class="w-4 h-4"></i>
-                    <span>Submit for review</span>
+                <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h1 class="text-[17px] sm:text-[18.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6] tracking-[-0.015em] truncate">
+                            {{ $isEdit ? ('Editing: ' . Str::limit($content->title, 44)) : ($duplicateSource ? 'Duplicated Draft' : 'Content Studio') }}
+                        </h1>
+                        <span class="px-2.5 py-0.5 rounded-full bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text text-[11px] font-medium" x-text="activeFormatLabel()"></span>
+                        <span x-show="dirty" x-cloak class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300 text-[11px] font-medium">Unsaved</span>
+                    </div>
+                    <div class="flex items-center gap-2 text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5 tabular-nums">
+                        <span x-text="'Step ' + studioStep + ' of 6'"></span>
+                        <span>&middot;</span>
+                        <span x-text="selectedAccountIds.length + ' channel(s)'"></span>
+                        <span>&middot;</span>
+                        <span x-text="selectedMedia.length + ' asset(s)'"></span>
+                        <span x-show="localSavedLabel" x-cloak class="text-[#00865A] dark:text-emerald-400 font-medium">&middot; <span x-text="localSavedLabel"></span></span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button" @click="submitForm('draft')" :disabled="submitting" class="btn-base btn-secondary btn-sm">
+                    <x-ui.icon name="save" size="sm" />
+                    <span>Save draft</span>
                 </button>
-            @else
-                <button type="button" @click="openScheduleModal()" :disabled="submitting" class="btn-base btn-dark">
-                    <i data-lucide="calendar" class="w-4 h-4"></i>
-                    <span>Schedule</span>
+                <button type="button"
+                        x-show="studioStep < 6"
+                        @click="attemptStepJump(6)"
+                        class="hidden sm:inline-flex btn-base btn-soft btn-sm">
+                    <x-ui.icon name="rocket" size="sm" />
+                    <span>Jump to publish</span>
                 </button>
-                <button type="button" @click="submitForm('publish_now')" :disabled="submitting" class="btn-base btn-primary">
-                    <i data-lucide="zap" class="w-4 h-4"></i>
-                    <span>{{ $isCreator ? 'Publish (Auto-approved)' : 'Publish now' }}</span>
+            </div>
+        </div>
+
+        <!-- Chronological 6-Step Progress Bar -->
+        <nav aria-label="Content Studio Steps" class="px-3 sm:px-6 py-2.5 bg-[#F9F9FE] dark:bg-[#121215] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            @foreach([
+                1 => ['sparkles', 'Format'],
+                2 => ['share-2', 'Channels'],
+                3 => ['image', 'Media'],
+                4 => ['pen-line', 'Content'],
+                5 => ['eye', 'Preview'],
+                6 => ['rocket', 'Publish'],
+            ] as $sNum => [$sIcon, $sLabel])
+                <button type="button"
+                        @click="attemptStepJump({{ $sNum }})"
+                        :aria-current="studioStep === {{ $sNum }} ? 'step' : 'false'"
+                        class="min-h-[38px] px-3 rounded-[9px] text-[12.5px] inline-flex items-center gap-2 shrink-0 transition-all duration-150 cursor-pointer border active:scale-[0.98]"
+                        :class="studioStep === {{ $sNum }}
+                            ? 'bg-white dark:bg-[#0B0B0D] text-primary-ink dark:text-primary-dark-text border-primary-border dark:border-primary/50 font-semibold shadow-xs'
+                            : (studioStep > {{ $sNum }}
+                                ? 'bg-white/60 dark:bg-[#18181D]/60 border-transparent text-[#1D1E2C] dark:text-[#F4F4F6] font-medium hover:bg-white dark:hover:bg-[#18181D]'
+                                : 'bg-transparent border-transparent text-[#5D6078] dark:text-[#A1A1AA] font-normal hover:bg-white/70 dark:hover:bg-[#18181D]')">
+                    <span class="w-5 h-5 rounded-full text-[11px] font-semibold tabular-nums flex items-center justify-center shrink-0 transition-colors"
+                          :class="studioStep === {{ $sNum }}
+                            ? 'bg-primary text-[var(--color-on-primary)]'
+                            : (studioStep > {{ $sNum }}
+                                ? 'bg-[#E8F7F0] dark:bg-emerald-500/20 text-[#00865A] dark:text-emerald-400'
+                                : 'bg-[#E5E7F0] dark:bg-[#1E1E24] text-[#5D6078] dark:text-[#A1A1AA]')">
+                        <span x-show="studioStep > {{ $sNum }}" x-cloak class="inline-flex items-center justify-center"><x-ui.icon name="check" class="w-3 h-3" /></span>
+                        <span x-show="studioStep <= {{ $sNum }}">{{ $sNum }}</span>
+                    </span>
+                    <span>{{ $sLabel }}</span>
+                    @if($sNum === 2)
+                        <span x-show="selectedAccountIds.length > 0" class="px-1.5 py-0.5 rounded-full bg-primary-soft dark:bg-primary/20 text-[10.5px] font-semibold tabular-nums leading-none text-primary-ink dark:text-primary-dark-text" x-text="selectedAccountIds.length"></span>
+                    @elseif($sNum === 3)
+                        <span x-show="selectedMedia.length > 0" class="px-1.5 py-0.5 rounded-full bg-primary-soft dark:bg-primary/20 text-[10.5px] font-semibold tabular-nums leading-none text-primary-ink dark:text-primary-dark-text" x-text="selectedMedia.length"></span>
+                    @endif
                 </button>
-            @endif
+                @if($sNum < 6)
+                    <span class="hidden sm:inline-block w-3.5 h-px bg-[#D4D7E5] dark:bg-[#24242D] shrink-0" aria-hidden="true"></span>
+                @endif
+            @endforeach
+        </nav>
+
+        <div class="w-full h-[3px] bg-[#E5E7F0] dark:bg-[#1E1E24] overflow-hidden">
+            <div class="h-full bg-primary transition-[width] duration-200 ease-out"
+                 :style="'width:' + Math.round((studioStep / 6) * 100) + '%'"></div>
         </div>
     </div>
 
-    <!-- Mobile Step Tabs (< lg) -->
-    <div class="lg:hidden flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#E4E4E7]" role="tablist" aria-label="Composer steps">
-        @foreach(['content' => '1. Content', 'platforms' => '2. Channels', 'preview' => '3. Preview', 'submit' => '4. Publish'] as $stepKey => $stepLabel)
-        <button type="button"
-                role="tab"
-                :aria-selected="mobileStep === '{{ $stepKey }}'"
-                @click="mobileStep = '{{ $stepKey }}'"
-                class="min-h-[40px] px-3.5 rounded-[10px] text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors"
-                :class="mobileStep === '{{ $stepKey }}' ? 'bg-[#FFD426] text-[#111114] font-semibold' : 'text-[#52525B] hover:bg-[#ECECEE]'">
-            {{ $stepLabel }}
-        </button>
-        @endforeach
+    @if($errors->any())
+        <div class="p-3.5 rounded-[10px] border border-[#D92D20]/30 dark:border-rose-500/35 bg-[#FEF2F2] dark:bg-[#2A1014] text-[#D92D20] dark:text-rose-400 text-[12.5px] space-y-1">
+            @foreach($errors->all() as $err)
+                <div class="flex items-center gap-2"><x-ui.icon name="alert-circle" class="w-4 h-4 shrink-0" /><span class="text-[#1D1E2C] dark:text-[#F4F4F6] font-medium">{{ $err }}</span></div>
+            @endforeach
+        </div>
+    @endif
+
+    <!-- Scoped Browser Draft Recovery Banner -->
+    <div x-show="hasLocalBackup" x-cloak
+         class="hub-card p-3.5 border-primary-border dark:border-primary/40 bg-primary-soft/70 dark:bg-primary/15 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6]">
+            <x-ui.icon name="rotate-ccw" class="w-4 h-4 text-primary-ink dark:text-primary-dark-text shrink-0" />
+            <span>
+                <span class="font-semibold text-primary-ink dark:text-primary-dark-text">Unsaved Studio draft found</span>
+                <span class="text-[#5D6078] dark:text-[#A1A1AA]">(<span x-text="localBackupTime"></span>)</span>
+            </span>
+        </div>
+        <div class="flex items-center gap-2">
+            <button type="button" @click="restoreLocalBackup()" class="btn-base btn-primary btn-sm">Restore draft</button>
+            <button type="button" @click="discardLocalBackup()" class="btn-base btn-secondary btn-sm">Dismiss</button>
+        </div>
     </div>
 
-    <!-- Master Form -->
+    <!-- Step Inline Validation Message -->
+    <div x-show="stepError" x-cloak
+         x-transition:enter="ease-out duration-150"
+         x-transition:enter-start="opacity-0 -translate-y-1"
+         x-transition:enter-end="opacity-100 translate-y-0"
+         class="p-3.5 rounded-[10px] border border-[#D92D20]/30 dark:border-rose-500/35 bg-[#FEF2F2] dark:bg-[#2A1014] flex items-center justify-between gap-3 text-[13px]">
+        <div class="flex items-center gap-2.5 text-[#D92D20] dark:text-rose-400">
+            <x-ui.icon name="alert-circle" class="w-4 h-4 shrink-0" />
+            <span class="font-medium text-[#1D1E2C] dark:text-[#F4F4F6]" x-text="stepError"></span>
+        </div>
+        <button type="button" @click="stepError = ''" class="text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white p-1" aria-label="Dismiss validation note">
+            <x-ui.icon name="x" class="w-3.5 h-3.5" />
+        </button>
+    </div>
+
     <form id="composer-form"
           action="{{ $isEdit ? route('content.update', $content) : route('content.store') }}"
           method="POST"
@@ -165,1744 +416,1474 @@
           @change="markDirty()">
         @csrf
         @if($isEdit) @method('PUT') @endif
-        <input type="hidden" name="action" x-ref="actionInput" :value="formAction">
+
+        <input type="hidden" name="action" x-ref="actionInput" value="draft">
         <input type="hidden" name="scheduled_at" x-ref="scheduledAtInput" :value="scheduledDateTime">
+        <input type="hidden" name="content_type" :value="contentType">
+        <input type="hidden" name="thumbnail_media_id" :value="thumbnailMediaId || ''">
+        <input type="hidden" name="studio_meta[story_focus]" :value="storyFocus || 'story'">
+        <template x-if="ffmpegAvailable">
+            <span>
+                <input type="hidden" name="studio_meta[video_trim][start]" :value="videoTrim.start || 0">
+                <input type="hidden" name="studio_meta[video_trim][end]" :value="videoTrim.end || 0">
+            </span>
+        </template>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7">
-            <!-- Left 7 Cols: Authoring Workspace -->
-            <div class="lg:col-span-7 space-y-5">
+        <template x-for="accId in selectedAccountIds" :key="'hid-acc-' + accId">
+            <input type="hidden" name="target_account_ids[]" :value="accId">
+        </template>
+        <template x-for="slug in selectedPlatforms" :key="'hid-plat-' + slug">
+            <input type="hidden" name="target_platforms[]" :value="slug">
+        </template>
+        <template x-for="item in selectedMedia" :key="'hid-media-' + item.id">
+            <div>
+                <input type="hidden" name="media_ids[]" :value="item.id">
+                <input type="hidden" :name="'slide_meta[' + item.id + '][caption]'" :value="(slideMeta[item.id] && slideMeta[item.id].caption) || ''">
+                <input type="hidden" :name="'slide_meta[' + item.id + '][alt]'" :value="(slideMeta[item.id] && slideMeta[item.id].alt) || ''">
+                <input type="hidden" :name="'slide_meta[' + item.id + '][crop_preset]'" :value="(slideMeta[item.id] && slideMeta[item.id].crop_preset) || 'original'">
+            </div>
+        </template>
 
-                <!-- Step 1: Broadcast Copy, Smart Tools, Media Carousel, Metadata -->
-                <div class="space-y-5" :class="mobileStep === 'content' ? 'block' : 'hidden lg:block'">
-
-                    <!-- Card 1: Smart Broadcast Composer -->
-                    <div class="hub-card p-4 sm:p-6 space-y-4">
-                        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7]">
-                            <div>
-                                <label for="default_caption" class="form-label !mb-0 text-[15px]">Broadcast copy & authoring tools</label>
-                                <p class="text-[12px] text-[#71717A] mt-0.5">Master copy syncs across all selected channels unless customized per network</p>
-                            </div>
-                            <div class="flex items-center gap-2 text-[12px] text-[#71717A] tabular-nums">
-                                <span x-text="wordCount + ' words'"></span>
-                                <span>&bull;</span>
-                                <span x-text="masterCaption.length + ' chars'"></span>
-                            </div>
-                        </div>
-
-                        <!-- Industry Authoring Toolbar -->
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <button type="button" @click="showTemplateModal = true" class="btn-base btn-secondary btn-sm">
-                                <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
-                                <span>Templates</span>
-                            </button>
-                            <button type="button" @click="showHashtagModal = true" class="btn-base btn-secondary btn-sm">
-                                <i data-lucide="hash" class="w-3.5 h-3.5"></i>
-                                <span>Hashtags</span>
-                            </button>
-                            <button type="button" @click="showBlogPickerModal = true" class="btn-base btn-secondary btn-sm">
-                                <i data-lucide="newspaper" class="w-3.5 h-3.5"></i>
-                                <span>Share /blogs Story</span>
-                            </button>
-                            <button type="button" @click="showUtmModal = true" class="btn-base btn-secondary btn-sm">
-                                <i data-lucide="link" class="w-3.5 h-3.5"></i>
-                                <span>UTM Link</span>
-                            </button>
-                            <button type="button" @click="boldSelection()" class="btn-base btn-ghost btn-sm !px-2.5 border border-[#E4E4E7]" title="Convert highlighted text to bold Unicode (LinkedIn/X)">
-                                <strong class="text-[12px]">B</strong>
-                            </button>
-
-                            <!-- Quick Emoji Bar -->
-                            <div class="flex items-center gap-0.5 pl-1 ml-auto">
-                                @foreach(['🔴', '⚡', '📍', '🎥', '👇', '✅', '🇮🇳'] as $em)
-                                    <button type="button"
-                                            @click="insertAtCursor('{{ $em }} ')"
-                                            class="w-7 h-7 rounded-[6px] hover:bg-[#F4F4F5] text-[14px] flex items-center justify-center transition-colors"
-                                            title="Insert {{ $em }}">
-                                        {{ $em }}
-                                    </button>
-                                @endforeach
-                            </div>
-                        </div>
-
-                        <textarea id="default_caption"
-                                  x-ref="captionInput"
-                                  name="default_caption"
-                                  rows="6"
-                                  x-model="masterCaption"
-                                  class="form-input leading-relaxed"
-                                  placeholder="Write your core broadcast copy. Add breaking context, quotes, or call-to-action links — customize per platform below if needed."></textarea>
-
-                        <div>
-                            <div class="flex items-center justify-between mb-1.5">
-                                <label for="default_hashtags" class="form-label !mb-0">Master Hashtags</label>
-                                <span class="text-[11px] font-medium tabular-nums"
-                                      :class="hashtagCount(masterHashtags) > 30 ? 'text-[#DC2626]' : 'text-[#71717A]'"
-                                      x-text="hashtagCount(masterHashtags) + ' / 30 tags (IG max)'"></span>
-                            </div>
-                            <input type="text"
-                                   id="default_hashtags"
-                                   name="default_hashtags"
-                                   x-model="masterHashtags"
-                                   class="form-input"
-                                   placeholder="#FmmediaIndia #IndiaNewsroom #DigitalIndia">
-                        </div>
+        <!-- =============================================================== -->
+        <!-- STEP 1: CHOOSE CONTENT FORMAT                                   -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 1"
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="hub-card p-5 sm:p-8 space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#1D1E2C] dark:text-[#F4F4F6]">Choose content format</h2>
+                        <x-ui.tooltip text="Channels and upload validation update automatically based on your selection." position="right" />
                     </div>
-
-                    <!-- Card 2: Media Studio (Carousel Ordering + Direct Upload + Library Picker) -->
-                    <div class="hub-card p-4 sm:p-6 space-y-4 transition-colors"
-                         :class="mediaDragging ? 'border-[#111114] bg-[#FFFBEB]' : ''"
-                         @dragover.prevent="mediaDragging = true"
-                         @dragleave.prevent="mediaDragging = false"
-                         @drop.prevent="handleMediaDrop($event)">
-                        <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                            <div>
-                                <div class="flex items-center gap-2">
-                                    <label class="form-label !mb-0 text-[15px]">Media & Carousel Studio</label>
-                                    <span x-show="selectedMedia.length > 1" x-cloak class="px-2 py-0.5 rounded-[6px] bg-[#111114] text-[#FFD426] text-[11px] font-semibold" x-text="selectedMedia.length + '-slide carousel'"></span>
-                                </div>
-                                <p class="text-[12px] text-[#52525B] mt-0.5">Upload images, videos, or 9:16 reels (max {{ $maxUploadSizeMb ?? 100 }} MB). Drag/reorder slides — Slide #1 is the cover.</p>
-                                @if(!empty($r2Usage['is_active']))
-                                    <p class="text-[11px] font-medium mt-1 tabular-nums {{ ($r2Usage['tone'] ?? 'healthy') === 'critical' ? 'text-[#DC2626]' : 'text-[#52525B]' }}">
-                                        Cloudflare R2 storage: {{ $r2Usage['effective_formatted'] }} / {{ $r2Usage['quota_formatted'] }} ({{ $r2Usage['percent_used'] }}% used &bull; {{ $r2Usage['remaining_formatted'] }} remaining)
-                                    </p>
-                                @endif
-                            </div>
-                            <div class="flex flex-wrap items-center gap-2 shrink-0">
-                                <select x-model="uploadAssetKind"
-                                        aria-label="Upload media classification"
-                                        class="form-input !min-h-[34px] !py-1 !px-2.5 !text-[12px] w-auto">
-                                    <option value="auto">Auto format</option>
-                                    <option value="video">Video (16:9)</option>
-                                    <option value="reel">Reel / Short (9:16)</option>
-                                    <option value="image">Image</option>
-                                </select>
-                                <label class="btn-base btn-primary btn-sm btn-mobile-touch cursor-pointer">
-                                    <i data-lucide="upload" class="w-4 h-4"></i>
-                                    <span x-text="mediaUploading ? ('Uploading ' + uploadProgress + '%') : 'Upload from system'"></span>
-                                    <input type="file"
-                                           multiple
-                                           :disabled="mediaUploading"
-                                           accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.mp4,.mov,.webm,.m4v,.ogg,.ogv"
-                                           @change="uploadDirectMedia($event.target.files, $event.target)"
-                                           class="sr-only">
-                                </label>
-                                <button type="button" @click="openMediaPicker()" class="btn-base btn-secondary btn-sm btn-mobile-touch">
-                                    <i data-lucide="image-plus" class="w-4 h-4"></i>
-                                    <span>Select library</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div x-show="mediaUploading" x-cloak class="space-y-1">
-                            <div class="flex justify-between text-[12px] font-medium text-[#111114]">
-                                <span>Uploading directly to media library & attaching...</span>
-                                <span class="font-semibold tabular-nums" x-text="uploadProgress + '%'"></span>
-                            </div>
-                            <div class="w-full h-1.5 rounded-full bg-[#ECECEE] overflow-hidden">
-                                <div class="h-full bg-[#FFD426] transition-all duration-150" :style="'width:' + uploadProgress + '%'"></div>
-                            </div>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                            <template x-for="(item, idx) in selectedMedia" :key="item.id">
-                                <div class="rounded-[10px] overflow-hidden border border-[#E4E4E7] bg-white flex flex-col">
-                                    <div class="relative aspect-video bg-[#111114]/10 flex items-center justify-center overflow-hidden">
-                                        <template x-if="item.is_purged">
-                                            <div class="w-full h-full flex flex-col items-center justify-center bg-[#F4F4F5] text-[#71717A] gap-1 px-2 text-center">
-                                                <i data-lucide="cloud-off" class="w-4 h-4"></i>
-                                                <span class="text-[10px] font-medium">Freed from R2</span>
-                                            </div>
-                                        </template>
-                                        <template x-if="!item.is_purged && item.has_thumbnail_image">
-                                            <img :src="item.thumbnail_url" :alt="item.original_name || ''" class="w-full h-full object-cover">
-                                        </template>
-                                        <template x-if="!item.is_purged && !item.has_thumbnail_image && item.is_video">
-                                            <video :src="item.url" muted playsinline preload="metadata" class="w-full h-full object-cover"></video>
-                                        </template>
-                                        <input type="hidden" name="media_ids[]" :value="item.id">
-
-                                        <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-[5px] text-[10px] font-bold bg-[#111114]/90 text-[#FFD426]"
-                                              x-text="idx === 0 ? '#1 Cover' : ('Slide #' + (idx + 1))"></span>
-
-                                        <template x-if="item.is_video && !item.is_purged">
-                                            <button type="button"
-                                                    @click="previewMediaItem = item"
-                                                    aria-label="Play video preview"
-                                                    class="absolute inset-0 m-auto w-9 h-9 rounded-full bg-[#111114]/85 text-[#FFD426] hover:scale-105 transition-transform flex items-center justify-center shadow-sm">
-                                                <i data-lucide="play" class="w-4 h-4 ml-0.5"></i>
-                                            </button>
-                                        </template>
-
-                                        <button type="button"
-                                                @click="removeMedia(item.id)"
-                                                aria-label="Remove media"
-                                                class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#111114]/85 text-white hover:bg-[#DC2626] flex items-center justify-center transition-colors z-10">
-                                            <i data-lucide="x" class="w-3.5 h-3.5"></i>
-                                        </button>
-                                    </div>
-
-                                    <div class="px-2.5 py-2 bg-[#F4F4F5] border-t border-[#E4E4E7] flex items-center justify-between gap-2 text-[11px]">
-                                        <span class="font-medium text-[#111114] truncate" x-text="item.is_reel ? 'Reel 9:16' : (item.is_video ? 'Video' : (item.original_name || 'Image'))"></span>
-                                        <div class="flex items-center gap-1 shrink-0">
-                                            <button type="button"
-                                                    @click="moveMedia(idx, -1)"
-                                                    :disabled="idx === 0"
-                                                    class="px-1.5 py-0.5 rounded bg-white border border-[#E4E4E7] text-[#111114] disabled:opacity-35"
-                                                    title="Move slide left">&larr;</button>
-                                            <button type="button"
-                                                    @click="moveMedia(idx, 1)"
-                                                    :disabled="idx === selectedMedia.length - 1"
-                                                    class="px-1.5 py-0.5 rounded bg-white border border-[#E4E4E7] text-[#111114] disabled:opacity-35"
-                                                    title="Move slide right">&rarr;</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </template>
-                            <div x-show="selectedMedia.length === 0" class="col-span-full py-7 px-4 border border-dashed border-[#D4D4D8] rounded-[12px] bg-[#F4F4F5] text-center text-[13px] text-[#52525B]">
-                                Drag & drop images, videos, or reels here — or use <strong>Upload from system</strong> / <strong>Select library</strong>.
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Card 3: Post Metadata & Campaign Context -->
-                    <div class="hub-card p-4 sm:p-6 space-y-4">
-                        <h3 class="text-[15px] font-semibold text-[#111114]">Post metadata & campaign attribution</h3>
-
-                        <div>
-                            <label for="title" class="form-label">
-                                Post title <span class="text-[#DC2626]">*</span>
-                            </label>
-                            <input type="text"
-                                   id="title"
-                                   name="title"
-                                   required
-                                   value="{{ old('title', $seedSource ? ($duplicateSource ? $seedSource->title . ' (Copy)' : $seedSource->title) : '') }}"
-                                   class="form-input"
-                                   placeholder="e.g. Evening News Bulletin — Digital Infrastructure Dispatch">
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div>
-                                <label for="campaign_id" class="form-label">Campaign</label>
-                                <select id="campaign_id" name="campaign_id" class="form-input">
-                                    <option value="">No campaign (Standalone)</option>
-                                    @foreach($campaigns as $camp)
-                                        <option value="{{ $camp->id }}" {{ old('campaign_id', $seedSource ? $seedSource->campaign_id : '') == $camp->id ? 'selected' : '' }}>
-                                            {{ $camp->name }}
-                                        </option>
-                                    @endforeach
-                                </select>
-                            </div>
-
-                            <div>
-                                <label for="category_id" class="form-label">Category</label>
-                                <select id="category_id" name="category_id" class="form-input">
-                                    <option value="">Select category</option>
-                                    @foreach($categories as $cat)
-                                        <option value="{{ $cat->id }}" {{ (string) $defaultCategorySelection === (string) $cat->id ? 'selected' : '' }}>
-                                            {{ $cat->name }}
-                                        </option>
-                                    @endforeach
-                                </select>
-                            </div>
-                        </div>
-
-                        <div>
-                            <label for="internal_notes" class="form-label">Internal reviewer & newsroom notes</label>
-                            <textarea id="internal_notes"
-                                      name="internal_notes"
-                                      rows="2"
-                                      class="form-input !min-h-[72px]"
-                                      placeholder="Editorial source verification links, embargo time, or legal sign-off notes for Zeeshan Khan / Irfan Manzoor">{{ old('internal_notes', $seedSource ? $seedSource->internal_notes : '') }}</textarea>
-                        </div>
-                    </div>
+                    <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5">Pick Image post, Video, Story / Status, or Carousel to configure your channels &amp; editor.</p>
                 </div>
+                <span class="px-3 py-1 rounded-full bg-[#F4F5FF] dark:bg-[#141418] border border-[#E5E7F0] dark:border-[#1E1E24] text-[12px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] shrink-0" x-text="'Selected: ' + activeFormatLabel()"></span>
+            </div>
 
-                <!-- Step 2: Destinations, Channel Health & Platform-Native Settings -->
-                <div class="space-y-5" :class="mobileStep === 'platforms' ? 'block' : 'hidden lg:block'">
-                    <div class="hub-card p-4 sm:p-6 space-y-4">
-                        <div class="flex items-center justify-between gap-2">
-                            <div>
-                                <label class="form-label !mb-0 text-[15px]">Target channels <span class="text-[#DC2626]">*</span></label>
-                                <p class="text-[12px] text-[#71717A] mt-0.5">Live connection status synced from Social Accounts</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 {{ $enabledFormatCount === 4 ? 'lg:grid-cols-2' : 'lg:grid-cols-3' }} gap-4">
+                @if($supportsFormat['image_post'])
+                <button type="button"
+                        @click="selectFormatOption('image_post', '')"
+                        @dblclick="selectFormatOption('image_post', ''); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('image_post', '')"
+                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+                        :class="[isFormatOptionActive('image_post', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'image_post:' ? 'cs-card-pop' : '']">
+                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
+                         :class="isFormatOptionActive('image_post', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="w-28 bg-white dark:bg-[#0B0B0D] rounded-[8px] border border-[#E5E7F0] dark:border-[#24242D] p-1.5 shadow-xs transition-transform duration-200 group-hover:scale-[1.06] group-hover:-rotate-1">
+                            <div class="w-full h-14 rounded-[5px] bg-primary-soft dark:bg-primary/25 flex items-center justify-center relative overflow-hidden">
+                                <x-ui.icon name="image" size="lg" class="text-primary-ink dark:text-primary-dark-text transition-transform duration-200 group-hover:scale-110" />
                             </div>
-                            <span class="text-[12px] font-semibold text-[#111114] tabular-nums" x-text="selectedPlatforms.length + ' selected'"></span>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            @foreach([
-                                'instagram' => ['Instagram', '#C13584'],
-                                'facebook' => ['Facebook', '#1877F2'],
-                                'linkedin' => ['LinkedIn', '#0A66C2'],
-                                'youtube' => ['YouTube', '#E62117'],
-                                'twitter' => ['X (Twitter)', '#111111'],
-                                'tiktok' => ['TikTok', '#000000'],
-                                'threads' => ['Threads', '#101010'],
-                                'whatsapp' => ['WhatsApp', '#25D366'],
-                            ] as $slug => [$label, $hex])
-                            @php
-                                $acct = $accountMeta[$slug] ?? null;
-                                $isReauth = $acct && $acct['status'] === 'reauth_required';
-                                $isDisconnected = !$acct || $acct['status'] === 'disconnected';
-                            @endphp
-                            <button type="button"
-                                    @click="togglePlatform('{{ $slug }}')"
-                                    :aria-pressed="selectedPlatforms.includes('{{ $slug }}')"
-                                    class="p-3 rounded-[10px] border text-left transition-all cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD426]"
-                                    :class="selectedPlatforms.includes('{{ $slug }}') ? 'bg-[#111114] text-white border-[#111114]' : 'bg-white text-[#52525B] border-[#E4E4E7] hover:bg-[#F4F4F5] hover:text-[#111114]'">
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class="inline-flex items-center gap-2 font-semibold text-[13px]">
-                                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: {{ $hex }};" aria-hidden="true"></span>
-                                        <span>{{ $label }}</span>
-                                    </span>
-                                    @if($isReauth)
-                                        <span class="px-1.5 py-0.5 rounded bg-[#FEF9C3] text-[#854D0E] text-[10px] font-semibold">Re-auth</span>
-                                    @elseif(!$isDisconnected)
-                                        <span class="w-2 h-2 rounded-full bg-[#22C55E]" title="Connected"></span>
-                                    @else
-                                        <span class="px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#71717A] text-[10px] font-medium">Unlinked</span>
-                                    @endif
+                            <div class="mt-1.5 flex items-center justify-between gap-1">
+                                <div class="space-y-1 flex-1">
+                                    <div class="h-1.5 w-14 rounded-full bg-[#D4D7E5] dark:bg-[#2A2A34]"></div>
+                                    <div class="h-1 w-9 rounded-full bg-[#E5E7F0] dark:bg-[#22222A]"></div>
                                 </div>
-                                <span class="text-[11px] block mt-1 truncate opacity-75">
-                                    {{ $acct ? ($acct['username'] ?: $acct['name']) : 'Connect in Social Accounts' }}
+                                <span class="w-2 h-2 rounded-full bg-primary/40 group-hover:bg-primary transition-colors"></span>
+                            </div>
+                        </div>
+                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
+                              :class="isFormatOptionActive('image_post', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('image_post', '')" />
+                        </span>
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Image post</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('image_post', '').length + ' ready'"></span>
+                        </div>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Single or multi-photo feed &amp; community posts.</p>
+                        <div class="flex items-center gap-1 mt-2">
+                            <template x-for="ca in formatCompatibleAccounts('image_post', '').slice(0, 5)" :key="'fc-img-' + ca.id">
+                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
+                            </template>
+                        </div>
+                    </div>
+                </button>
+                @endif
+
+                @if($supportsFormat['video_post'])
+                <button type="button"
+                        @click="selectFormatOption('video_post', '')"
+                        @dblclick="selectFormatOption('video_post', ''); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('video_post', '')"
+                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+                        :class="[isFormatOptionActive('video_post', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'video_post:' ? 'cs-card-pop' : '']">
+                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
+                         :class="isFormatOptionActive('video_post', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="w-32 h-[72px] rounded-[8px] bg-[#18181D] border border-[#2C2C36] p-2 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.06] group-hover:rotate-1 shadow-sm">
+                            <div class="flex-1 flex items-center justify-center">
+                                <span class="w-8 h-8 rounded-full bg-primary text-[var(--color-on-primary)] flex items-center justify-center transition-transform duration-200 group-hover:scale-110">
+                                    <x-ui.icon name="play" size="xs" class="ml-0.5" />
                                 </span>
-                            </button>
-                            @endforeach
+                            </div>
+                            <div class="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
+                                <div class="cs-video-sweep w-full h-full rounded-full bg-primary-dark-text origin-left" style="transform: scaleX(0.35)"></div>
+                            </div>
                         </div>
-
-                        <template x-for="p in selectedPlatforms" :key="p">
-                            <input type="hidden" name="target_platforms[]" :value="p">
-                        </template>
+                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
+                              :class="isFormatOptionActive('video_post', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('video_post', '')" />
+                        </span>
                     </div>
-
-                    <!-- Per-Network Copy Overrides & Native Controls -->
-                    <div class="hub-card p-4 sm:p-6 space-y-4" x-show="selectedPlatforms.length > 0">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E4E4E7]">
-                            <div>
-                                <h3 class="text-[15px] font-semibold text-[#111114]">Per-network customization & native settings</h3>
-                                <p class="text-[12px] text-[#52525B]">Tailor copy, hashtags, privacy, and first-comment boosts per channel</p>
-                            </div>
-                            <div class="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
-                                <template x-for="p in selectedPlatforms" :key="p">
-                                    <button type="button"
-                                            @click="activePlatformTab = p; previewPlatform = p;"
-                                            class="min-h-[34px] px-3 rounded-[8px] text-[12px] font-medium capitalize shrink-0 transition-colors inline-flex items-center gap-1.5"
-                                            :class="activePlatformTab === p ? 'bg-[#FFD426] text-[#111114] font-semibold' : 'text-[#52525B] hover:bg-[#ECECEE]'">
-                                        <span x-text="p === 'twitter' ? 'X' : (p === 'whatsapp' ? 'WhatsApp' : p)"></span>
-                                        <span x-show="hasPlatformOverride(p)" class="w-1.5 h-1.5 rounded-full bg-[#15803D]"></span>
-                                    </button>
-                                </template>
-                            </div>
-                        </div>
-
-                        <!-- Instagram Native Tab -->
-                        <div x-show="activePlatformTab === 'instagram'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Max 2,200 chars &bull; Max 30 hashtags &bull; Image or Video required</span>
-                                <button type="button" @click="copyMasterTo('instagram')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Instagram Format</label>
-                                    <select name="variants[instagram][settings][post_type]" x-model="variants.instagram.settings.post_type" class="form-input">
-                                        <option value="feed">Feed Post / Carousel</option>
-                                        <option value="reels">Reels (9:16 Video)</option>
-                                        <option value="story">Story Frame</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label class="form-label">Location Tag</label>
-                                    <input type="text" name="variants[instagram][settings][location]" x-model="variants.instagram.settings.location" class="form-input" placeholder="e.g. Srinagar, India">
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">Override Caption (optional)</label>
-                                <textarea name="variants[instagram][custom_caption]" x-model="variants.instagram.custom_caption" rows="3" class="form-input" placeholder="Override caption for Instagram (leave blank to use Master)"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Custom Hashtags</label>
-                                    <input type="text" name="variants[instagram][custom_hashtags]" x-model="variants.instagram.custom_hashtags" class="form-input" placeholder="Leave blank for Master tags">
-                                </div>
-                                <div>
-                                    <label class="form-label">Pinned First Comment</label>
-                                    <input type="text" name="variants[instagram][settings][first_comment]" x-model="variants.instagram.settings.first_comment" class="form-input" placeholder="Extra tags or CTA link note">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- LinkedIn Native Tab -->
-                        <div x-show="activePlatformTab === 'linkedin'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Max 3,000 chars &bull; Professional commentary</span>
-                                <button type="button" @click="copyMasterTo('linkedin')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                                <div>
-                                    <label class="form-label">Feed Visibility</label>
-                                    <select name="variants[linkedin][settings][visibility]" x-model="variants.linkedin.settings.visibility" class="form-input">
-                                        <option value="PUBLIC">Public (Anyone on LinkedIn)</option>
-                                        <option value="CONNECTIONS">Connections / Followers only</option>
-                                    </select>
-                                </div>
-                                <label class="inline-flex items-center gap-2.5 pt-5 cursor-pointer">
-                                    <input type="hidden" name="variants[linkedin][settings][disable_reshare]" value="0">
-                                    <input type="checkbox" name="variants[linkedin][settings][disable_reshare]" value="1" x-model="variants.linkedin.settings.disable_reshare" class="w-4 h-4 accent-[#111114]">
-                                    <span class="text-[13px] font-medium text-[#111114]">Disable reshares on post</span>
-                                </label>
-                            </div>
-                            <div>
-                                <label class="form-label">Override Commentary (optional)</label>
-                                <textarea name="variants[linkedin][custom_caption]" x-model="variants.linkedin.custom_caption" rows="3" class="form-input" placeholder="Custom editorial commentary for LinkedIn"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Custom Hashtags</label>
-                                    <input type="text" name="variants[linkedin][custom_hashtags]" x-model="variants.linkedin.custom_hashtags" class="form-input" placeholder="Optional override tags">
-                                </div>
-                                <div>
-                                    <label class="form-label">First Comment Link / Note</label>
-                                    <input type="text" name="variants[linkedin][settings][first_comment]" x-model="variants.linkedin.settings.first_comment" class="form-input" placeholder="Read full report at /blogs/...">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- YouTube Native Tab -->
-                        <div x-show="activePlatformTab === 'youtube'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Requires Video &bull; Title max 100 chars</span>
-                                <button type="button" @click="copyMasterTo('youtube')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                            </div>
-                            <div>
-                                <div class="flex justify-between">
-                                    <label class="form-label">YouTube Video Title</label>
-                                    <span class="text-[11px] tabular-nums" :class="(variants.youtube.custom_title || '').length > 100 ? 'text-[#DC2626]' : 'text-[#71717A]'" x-text="(variants.youtube.custom_title || '').length + ' / 100'"></span>
-                                </div>
-                                <input type="text" name="variants[youtube][custom_title]" x-model="variants.youtube.custom_title" class="form-input" placeholder="Defaults to Post Title if left blank">
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Privacy Status</label>
-                                    <select name="variants[youtube][settings][privacy]" x-model="variants.youtube.settings.privacy" class="form-input">
-                                        <option value="public">Public</option>
-                                        <option value="unlisted">Unlisted</option>
-                                        <option value="private">Private</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label class="form-label">YouTube Category</label>
-                                    <select name="variants[youtube][settings][category_id]" x-model="variants.youtube.settings.category_id" class="form-input">
-                                        <option value="25">News & Politics</option>
-                                        <option value="28">Science & Technology</option>
-                                        <option value="27">Education</option>
-                                        <option value="22">People & Blogs</option>
-                                        <option value="24">Entertainment</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">Video Description Override</label>
-                                <textarea name="variants[youtube][custom_caption]" x-model="variants.youtube.custom_caption" rows="3" class="form-input" placeholder="Description with chapters, links, and credits"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                                <div>
-                                    <label class="form-label">Custom Hashtags / Keywords</label>
-                                    <input type="text" name="variants[youtube][custom_hashtags]" x-model="variants.youtube.custom_hashtags" class="form-input" placeholder="#Shorts #IndiaNews">
-                                </div>
-                                <label class="inline-flex items-center gap-2.5 pt-5 cursor-pointer">
-                                    <input type="hidden" name="variants[youtube][settings][made_for_kids]" value="0">
-                                    <input type="checkbox" name="variants[youtube][settings][made_for_kids]" value="1" x-model="variants.youtube.settings.made_for_kids" class="w-4 h-4 accent-[#111114]">
-                                    <span class="text-[13px] font-medium text-[#111114]">Declared Made for Kids</span>
-                                </label>
-                            </div>
-                        </div>
-
-                        <!-- X (Twitter) Native Tab -->
-                        <div x-show="activePlatformTab === 'twitter'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Maximum 280 characters total (caption + hashtags)</span>
-                                <div class="flex items-center gap-2">
-                                    <button type="button" @click="trimForX()" class="btn-base btn-secondary btn-sm !text-[11px]">Trim Master to 280</button>
-                                    <span class="font-semibold text-[12px] tabular-nums"
-                                          :class="xRemainingChars() < 0 ? 'text-[#DC2626]' : 'text-[#15803D]'"
-                                          x-text="xRemainingChars() + ' remaining'"></span>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">Custom 280-char X Copy (optional)</label>
-                                <textarea name="variants[twitter][custom_caption]" x-model="variants.twitter.custom_caption" rows="3" class="form-input" placeholder="Concise breaking headline or takeaway for X (leave blank for Master)"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Custom Hashtags for X</label>
-                                    <input type="text" name="variants[twitter][custom_hashtags]" x-model="variants.twitter.custom_hashtags" class="form-input" placeholder="1-2 crisp tags">
-                                </div>
-                                <div>
-                                    <label class="form-label">Who Can Reply</label>
-                                    <select name="variants[twitter][settings][reply_settings]" x-model="variants.twitter.settings.reply_settings" class="form-input">
-                                        <option value="everyone">Everyone</option>
-                                        <option value="following">People you follow</option>
-                                        <option value="mentioned">Only mentioned accounts</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Facebook Native Tab -->
-                        <div x-show="activePlatformTab === 'facebook'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Page feed & Video post controls</span>
-                                <button type="button" @click="copyMasterTo('facebook')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                            </div>
-                            <div>
-                                <label class="form-label">Custom Facebook Message</label>
-                                <textarea name="variants[facebook][custom_caption]" x-model="variants.facebook.custom_caption" rows="3" class="form-input" placeholder="Custom Facebook post message (optional)"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Link / Story Preview URL</label>
-                                    <input type="url" name="variants[facebook][settings][link_url]" x-model="variants.facebook.settings.link_url" class="form-input" placeholder="https://...">
-                                </div>
-                                <div>
-                                    <label class="form-label">First Comment Link / CTA</label>
-                                    <input type="text" name="variants[facebook][settings][first_comment]" x-model="variants.facebook.settings.first_comment" class="form-input" placeholder="Full story link in comments">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- TikTok Native Tab -->
-                        <div x-show="activePlatformTab === 'tiktok'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Vertical 9:16 video required &bull; Max 2,200 chars</span>
-                                <button type="button" @click="copyMasterTo('tiktok')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                            </div>
-                            <div>
-                                <label class="form-label">TikTok Caption Override</label>
-                                <textarea name="variants[tiktok][custom_caption]" x-model="variants.tiktok.custom_caption" rows="2" class="form-input" placeholder="TikTok hook + hashtags"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                                <div>
-                                    <label class="form-label">Privacy Setting</label>
-                                    <select name="variants[tiktok][settings][privacy]" x-model="variants.tiktok.settings.privacy" class="form-input">
-                                        <option value="PUBLIC_TO_EVERYONE">Everyone (Public)</option>
-                                        <option value="MUTUAL_FOLLOW_FRIENDS">Friends</option>
-                                        <option value="SELF_ONLY">Private (Self Only)</option>
-                                    </select>
-                                </div>
-                                <div class="flex flex-wrap gap-3 pt-4 text-[12px]">
-                                    <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                                        <input type="hidden" name="variants[tiktok][settings][allow_comments]" value="0">
-                                        <input type="checkbox" name="variants[tiktok][settings][allow_comments]" value="1" x-model="variants.tiktok.settings.allow_comments" class="w-4 h-4 accent-[#111114]">
-                                        <span>Comments</span>
-                                    </label>
-                                    <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                                        <input type="hidden" name="variants[tiktok][settings][allow_duet]" value="0">
-                                        <input type="checkbox" name="variants[tiktok][settings][allow_duet]" value="1" x-model="variants.tiktok.settings.allow_duet" class="w-4 h-4 accent-[#111114]">
-                                        <span>Duet</span>
-                                    </label>
-                                    <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                                        <input type="hidden" name="variants[tiktok][settings][allow_stitch]" value="0">
-                                        <input type="checkbox" name="variants[tiktok][settings][allow_stitch]" value="1" x-model="variants.tiktok.settings.allow_stitch" class="w-4 h-4 accent-[#111114]">
-                                        <span>Stitch</span>
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Threads Native Tab -->
-                        <div x-show="activePlatformTab === 'threads'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Max 500 chars &bull; Image, Video, Carousel (up to 20), or Text</span>
-                                <div class="flex items-center gap-2">
-                                    <button type="button" @click="trimForLimit('threads', 500)" class="btn-base btn-secondary btn-sm !text-[11px]">Trim Master to 500</button>
-                                    <span class="font-semibold text-[12px] tabular-nums"
-                                          :class="remainingChars('threads', 500) < 0 ? 'text-[#DC2626]' : 'text-[#15803D]'"
-                                          x-text="remainingChars('threads', 500) + ' remaining'"></span>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">Threads Post Override (optional)</label>
-                                <textarea name="variants[threads][custom_caption]" x-model="variants.threads.custom_caption" rows="3" class="form-input" placeholder="Short conversational update for Threads (leave blank for Master)"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                <div>
-                                    <label class="form-label">Custom Hashtags</label>
-                                    <input type="text" name="variants[threads][custom_hashtags]" x-model="variants.threads.custom_hashtags" class="form-input" placeholder="#IndiaNews">
-                                </div>
-                                <div>
-                                    <label class="form-label">Topic Tag (single)</label>
-                                    <input type="text" name="variants[threads][settings][topic_tag]" x-model="variants.threads.settings.topic_tag" class="form-input" placeholder="e.g. India News">
-                                </div>
-                                <div>
-                                    <label class="form-label">Who Can Reply</label>
-                                    <select name="variants[threads][settings][reply_control]" x-model="variants.threads.settings.reply_control" class="form-input">
-                                        <option value="everyone">Everyone</option>
-                                        <option value="accounts_you_follow">Profiles you follow</option>
-                                        <option value="mentioned_only">Mentioned only</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">Link Attachment URL (text-only posts)</label>
-                                <input type="url" name="variants[threads][settings][link_attachment]" x-model="variants.threads.settings.link_attachment" class="form-input" placeholder="https://fmmedia.in/blogs/...">
-                            </div>
-                        </div>
-
-                        <!-- WhatsApp Native Tab -->
-                        <div x-show="activePlatformTab === 'whatsapp'" class="space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <span class="text-[12px] text-[#52525B]">Image / Video / Reel / Dispatch &bull; 1,024 chars with media (4,096 text-only)</span>
-                                <div class="flex items-center gap-2">
-                                    <button type="button" @click="copyMasterTo('whatsapp')" class="btn-base btn-ghost btn-sm !text-[11px]">Copy from master</button>
-                                    <span class="font-semibold text-[12px] tabular-nums"
-                                          :class="remainingChars('whatsapp', selectedMedia.length > 0 ? 1024 : 4096) < 0 ? 'text-[#DC2626]' : 'text-[#15803D]'"
-                                          x-text="remainingChars('whatsapp', selectedMedia.length > 0 ? 1024 : 4096) + ' remaining'"></span>
-                                </div>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Recipient Phone / Broadcast Target</label>
-                                    <input type="text" name="variants[whatsapp][settings][recipient]" x-model="variants.whatsapp.settings.recipient" class="form-input" placeholder="e.g. +91 98104 00108">
-                                </div>
-                                <div>
-                                    <label class="form-label">Dispatch Format</label>
-                                    <select name="variants[whatsapp][settings][broadcast_mode]" x-model="variants.whatsapp.settings.broadcast_mode" class="form-input">
-                                        <option value="media_caption">Media + Caption (Image/Video/Reel)</option>
-                                        <option value="text_preview">Text + Rich Link Preview</option>
-                                        <option value="document_link">Bulletin Alert + Story URL</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="form-label">WhatsApp Message Override (optional)</label>
-                                <textarea name="variants[whatsapp][custom_caption]" x-model="variants.whatsapp.custom_caption" rows="3" class="form-input" placeholder="Formatted WhatsApp broadcast update (*bold*, crisp bullets, CTA)"></textarea>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label class="form-label">Custom Tags</label>
-                                    <input type="text" name="variants[whatsapp][custom_hashtags]" x-model="variants.whatsapp.custom_hashtags" class="form-input" placeholder="Optional tags or source line">
-                                </div>
-                                <div>
-                                    <label class="form-label">Story / Action CTA Link</label>
-                                    <input type="url" name="variants[whatsapp][settings][cta_url]" x-model="variants.whatsapp.settings.cta_url" class="form-input" placeholder="https://fmmedia.in/blogs/...">
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Step 4 Mobile Submit Summary Card -->
-                <div class="lg:hidden space-y-4" x-show="mobileStep === 'submit'" x-cloak>
-                    <div class="hub-card p-4 space-y-4">
-                        <h3 class="text-[16px] font-semibold text-[#111114]">Ready to {{ $canDirectPublish ? 'publish' : 'submit' }}?</h3>
-                        <div class="text-[13px] text-[#52525B] space-y-2 bg-[#F4F4F5] p-3.5 rounded-[10px] border border-[#E4E4E7]">
-                            <div class="flex justify-between">
-                                <span>Destinations:</span>
-                                <span class="font-medium text-[#111114] capitalize" x-text="selectedPlatforms.join(', ')"></span>
-                            </div>
-                            <div class="flex justify-between">
-                                <span>Media attached:</span>
-                                <span class="font-medium text-[#111114] tabular-nums" x-text="selectedMedia.length + ' file(s)'"></span>
-                            </div>
-                            <div class="flex justify-between">
-                                <span>Compliance checks:</span>
-                                <span class="font-medium tabular-nums" :class="hasPreflightWarnings ? 'text-[#B45309]' : 'text-[#15803D]'" x-text="readyCount + '/' + selectedPlatforms.length + ' ready'"></span>
-                            </div>
-                        </div>
-
-                        <div class="flex flex-col gap-2.5">
-                            @if(!$canDirectPublish)
-                                <button type="button" @click="submitForm('submit')" :disabled="submitting" class="btn-base btn-primary btn-lg w-full">
-                                    <i data-lucide="send" class="w-4 h-4"></i>
-                                    <span>Submit for review</span>
-                                </button>
-                            @else
-                                <button type="button" @click="submitForm('publish_now')" :disabled="submitting" class="btn-base btn-primary btn-lg w-full">
-                                    <i data-lucide="zap" class="w-4 h-4"></i>
-                                    <span>{{ $isCreator ? 'Publish (Auto-approved)' : 'Publish now' }}</span>
-                                </button>
-                                <button type="button" @click="openScheduleModal()" :disabled="submitting" class="btn-base btn-dark btn-lg w-full">
-                                    <i data-lucide="calendar" class="w-4 h-4"></i>
-                                    <span>Schedule post</span>
-                                </button>
-                            @endif
-                            <button type="button" @click="submitForm('draft')" :disabled="submitting" class="btn-base btn-secondary btn-lg w-full">
-                                Save as draft
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Right 5 Cols / Step 3 Mobile: Pre-Flight Readiness & Interactive Multi-Platform Preview -->
-            <div class="lg:col-span-5 space-y-5" :class="mobileStep === 'preview' ? 'block' : 'hidden lg:block'">
-                <div class="lg:sticky lg:top-24 space-y-4">
-
-                    <!-- Pre-Flight Platform Compliance Inspector -->
-                    <div class="hub-card p-4 space-y-3">
+                    <div>
                         <div class="flex items-center justify-between gap-2">
-                            <h3 class="text-[14px] font-semibold text-[#111114] flex items-center gap-2">
-                                <i data-lucide="shield-check" class="w-4 h-4 text-[#15803D]"></i>
-                                <span>Pre-flight readiness check</span>
-                            </h3>
-                            <span class="px-2 py-0.5 rounded-[6px] text-[11px] font-semibold tabular-nums"
-                                  :class="hasPreflightWarnings ? 'bg-[#FEF9C3] text-[#854D0E]' : 'bg-[#DCFCE7] text-[#15803D]'"
-                                  x-text="readyCount + ' / ' + selectedPlatforms.length + ' clear'"></span>
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Video post</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#EFF6FF] dark:bg-blue-500/15 text-[10.5px] font-medium text-[#1D4ED8] dark:text-blue-400 tabular-nums" x-text="formatCompatibleAccounts('video_post', '').length + ' ready'"></span>
                         </div>
-                        <div class="space-y-1.5">
-                            <template x-for="chk in preflightChecks" :key="chk.platform">
-                                <button type="button"
-                                        @click="activePlatformTab = chk.platform; previewPlatform = chk.platform"
-                                        class="w-full text-left px-3 py-2 rounded-[8px] border text-[12px] flex items-center justify-between gap-2 transition-colors"
-                                        :class="chk.ok ? 'bg-[#F0FDF4]/60 border-[#BBF7D0] text-[#14532D]' : 'bg-[#FFFBEB] border-[#FDE68A] text-[#854D0E]'">
-                                    <span class="font-semibold capitalize" x-text="chk.label"></span>
-                                    <span class="truncate" x-text="chk.ok ? 'Ready to publish' : chk.issue"></span>
-                                </button>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Standard videos, vertical Reels, &amp; Shorts.</p>
+                        <div class="flex items-center gap-1 mt-2">
+                            <template x-for="ca in formatCompatibleAccounts('video_post', '').slice(0, 5)" :key="'fc-vid-' + ca.id">
+                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
                         </div>
                     </div>
+                </button>
+                @endif
 
-                    <!-- Preview Toolbar + Viewport Switcher -->
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="text-[15px] font-semibold text-[#111114] flex items-center gap-2">
-                            <i data-lucide="eye" class="w-4 h-4 text-[#52525B]"></i>
-                            <span>Live channel preview</span>
-                        </h3>
-                        <div class="inline-flex rounded-[8px] border border-[#E4E4E7] bg-white p-0.5 text-[11px] font-medium">
-                            <button type="button" @click="previewViewport = 'mobile'" class="px-2.5 py-1 rounded-[6px] transition-colors" :class="previewViewport === 'mobile' ? 'bg-[#111114] text-[#FFD426]' : 'text-[#52525B]'">Mobile</button>
-                            <button type="button" @click="previewViewport = 'desktop'" class="px-2.5 py-1 rounded-[6px] transition-colors" :class="previewViewport === 'desktop' ? 'bg-[#111114] text-[#FFD426]' : 'text-[#52525B]'">Desktop</button>
+                @if($supportsFormat['story'])
+                <button type="button"
+                        @click="selectFormatOption('story_status', 'story')"
+                        @dblclick="selectFormatOption('story_status', 'story'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('story_status', 'story')"
+                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+                        :class="[isFormatOptionActive('story_status', 'story') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'story_status:story' ? 'cs-card-pop' : '']">
+                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
+                         :class="isFormatOptionActive('story_status', 'story') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="w-14 h-[88px] rounded-[10px] bg-[#18181D] border-2 border-[#343440] p-1.5 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.08] group-hover:-rotate-2 shadow-sm">
+                            <div class="space-y-1.5">
+                                <div class="flex gap-0.5">
+                                    <span class="h-0.5 flex-1 rounded-full bg-white/30 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-white"></span></span>
+                                    <span class="h-0.5 flex-1 rounded-full bg-white/30"></span>
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <span class="w-2.5 h-2.5 rounded-full bg-[#F59E0B] ring-1 ring-white/60"></span>
+                                    <span class="h-1 w-5 rounded-full bg-white/60"></span>
+                                </div>
+                            </div>
+                            <div class="h-2 w-full rounded-full border border-white/35"></div>
+                        </div>
+                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
+                              :class="isFormatOptionActive('story_status', 'story') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('story_status', 'story')" />
+                        </span>
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Story</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[10.5px] font-medium text-[#B45309] dark:text-amber-300 tabular-nums" x-text="formatCompatibleAccounts('story_status', 'story').length + ' ready'"></span>
+                        </div>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Full-screen 9:16 24-hour Stories (IG · FB).</p>
+                        <div class="flex items-center gap-1 mt-2">
+                            <template x-for="ca in formatCompatibleAccounts('story_status', 'story').slice(0, 5)" :key="'fc-st-' + ca.id">
+                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
+                            </template>
                         </div>
                     </div>
+                </button>
+                @endif
 
-                    <!-- Preview Platform Tabs -->
-                    <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        <template x-for="p in selectedPlatforms" :key="p">
-                            <button type="button"
-                                    @click="previewPlatform = p; activePlatformTab = p"
-                                    class="min-h-[34px] px-3 rounded-[9px] text-[12px] font-medium capitalize border shrink-0 transition-colors"
-                                    :class="previewPlatform === p ? 'border-[#111114] bg-[#111114] text-[#FFD426]' : 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F4F4F5]'"
-                                    x-text="p === 'twitter' ? 'X' : (p === 'whatsapp' ? 'WhatsApp' : p)">
-                            </button>
-                        </template>
+                @if($supportsFormat['status'])
+                <button type="button"
+                        @click="selectFormatOption('story_status', 'status')"
+                        @dblclick="selectFormatOption('story_status', 'status'); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('story_status', 'status')"
+                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+                        :class="[isFormatOptionActive('story_status', 'status') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'story_status:status' ? 'cs-card-pop' : '']">
+                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
+                         :class="isFormatOptionActive('story_status', 'status') ? 'bg-[#E8F7F0] dark:bg-emerald-500/15 border-[#00865A]/35' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="w-14 h-[88px] rounded-[10px] bg-[#0B141A] border-2 border-[#1F3A32] p-1.5 flex flex-col justify-between transition-transform duration-200 group-hover:scale-[1.08] group-hover:rotate-2 shadow-sm">
+                            <div class="h-0.5 w-full rounded-full bg-white/25 overflow-hidden"><span class="cs-story-bar block h-full w-full bg-[#25D366]"></span></div>
+                            <div class="w-7 h-7 rounded-full border-2 border-[#25D366] bg-[#075E54] text-white flex items-center justify-center mx-auto transition-transform duration-200 group-hover:scale-110">
+                                <x-ui.icon name="zap" size="xs" />
+                            </div>
+                            <div class="h-1 w-8 mx-auto rounded-full bg-white/40"></div>
+                        </div>
+                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
+                              :class="isFormatOptionActive('story_status', 'status') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('story_status', 'status')" />
+                        </span>
                     </div>
-
-                    <!-- Preview Stage Width Container -->
-                    <div class="mx-auto transition-all" :class="previewViewport === 'mobile' ? 'max-w-[360px]' : 'max-w-full'">
-
-                        <!-- 1. Instagram Preview -->
-                        <div x-show="previewPlatform === 'instagram'" class="hub-card p-4 bg-white space-y-3">
-                            <div class="flex items-center justify-between">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-8 h-8 rounded-full p-0.5" style="background-color: #C13584;">
-                                        <div class="w-full h-full rounded-full bg-white flex items-center justify-center font-semibold text-[11px] text-[#111114]">FM</div>
-                                    </div>
-                                    <div>
-                                        <span class="text-[12px] font-semibold text-[#111114] block leading-none">{{ $accountMeta['instagram']['username'] ?? 'fmmedia_in' }}</span>
-                                        <span class="text-[11px] text-[#71717A]" x-text="variants.instagram.settings.location || ('Official · ' + variants.instagram.settings.post_type)"></span>
-                                    </div>
-                                </div>
-                                <span class="px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[10px] font-semibold uppercase text-[#52525B]" x-text="variants.instagram.settings.post_type"></span>
-                            </div>
-
-                            <div class="relative bg-[#F4F4F5] rounded-[10px] overflow-hidden flex items-center justify-center border border-[#E4E4E7]"
-                                 :class="(variants.instagram.settings.post_type === 'reels' || variants.instagram.settings.post_type === 'story' || (currentSlideMedia() && currentSlideMedia().is_reel)) ? 'aspect-[9/16] max-h-[340px] max-w-[210px] mx-auto' : (currentSlideMedia() && currentSlideMedia().is_video ? 'aspect-video' : 'aspect-square')">
-                                <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                    <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                </template>
-                                <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                    <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                </template>
-                                <template x-if="!currentSlideMedia()">
-                                    <div class="text-center text-[#71717A] p-4">
-                                        <i data-lucide="image" class="w-7 h-7 mx-auto mb-1"></i>
-                                        <span class="text-[12px]">Attach image or video</span>
-                                    </div>
-                                </template>
-                                <template x-if="selectedMedia.length > 1">
-                                    <div class="absolute bottom-2 inset-x-2 flex items-center justify-between pointer-events-none">
-                                        <button type="button" @click="prevSlide()" class="pointer-events-auto w-7 h-7 rounded-full bg-black/70 text-white text-[12px] flex items-center justify-center">&lsaquo;</button>
-                                        <span class="px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] tabular-nums" x-text="(slideIndex + 1) + ' / ' + selectedMedia.length"></span>
-                                        <button type="button" @click="nextSlide()" class="pointer-events-auto w-7 h-7 rounded-full bg-black/70 text-white text-[12px] flex items-center justify-center">&rsaquo;</button>
-                                    </div>
-                                </template>
-                            </div>
-
-                            <div class="flex items-center justify-between pt-0.5 text-[#111114]">
-                                <div class="flex items-center gap-3">
-                                    <i data-lucide="heart" class="w-4 h-4"></i>
-                                    <i data-lucide="message-circle" class="w-4 h-4"></i>
-                                    <i data-lucide="send" class="w-4 h-4"></i>
-                                </div>
-                                <i data-lucide="bookmark" class="w-4 h-4"></i>
-                            </div>
-
-                            <div class="text-[12px] text-[#111114] space-y-1">
-                                <p class="leading-relaxed whitespace-pre-line">
-                                    <span class="font-semibold">{{ $accountMeta['instagram']['username'] ?? 'fmmedia_in' }}</span>
-                                    <span x-text="effectiveCaption('instagram') || 'Your caption renders live here.'"></span>
-                                </p>
-                                <p class="text-[#A16207] font-medium" x-text="effectiveHashtags('instagram')"></p>
-                                <template x-if="variants.instagram.settings.first_comment">
-                                    <div class="pt-1.5 mt-1.5 border-t border-[#F4F4F5] text-[11px] text-[#52525B]">
-                                        <span class="font-semibold text-[#111114]">First comment:</span>
-                                        <span x-text="variants.instagram.settings.first_comment"></span>
-                                    </div>
-                                </template>
-                            </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Status</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#E8F7F0] dark:bg-emerald-500/15 text-[10.5px] font-medium text-[#00865A] dark:text-emerald-400">WhatsApp</span>
                         </div>
-
-                        <!-- 2. LinkedIn Preview -->
-                        <div x-show="previewPlatform === 'linkedin'" class="hub-card p-4 bg-white space-y-3">
-                            <div class="flex items-center gap-2.5">
-                                <div class="w-9 h-9 rounded-full text-white flex items-center justify-center font-semibold text-[12px]" style="background-color: #0A66C2;">FM</div>
-                                <div>
-                                    <span class="text-[12px] font-semibold text-[#111114] block leading-none">{{ $accountMeta['linkedin']['name'] ?? 'Fmmedia Network India Pvt. Ltd.' }}</span>
-                                    <span class="text-[11px] text-[#52525B]" x-text="'Visibility: ' + variants.linkedin.settings.visibility + ' · Just now'"></span>
-                                </div>
-                            </div>
-
-                            <p class="text-[12px] text-[#111114] leading-relaxed whitespace-pre-line" x-text="effectiveCaption('linkedin') || 'Your LinkedIn commentary renders here.'"></p>
-                            <p class="text-[12px] font-medium" style="color: #0A66C2;" x-text="effectiveHashtags('linkedin')"></p>
-
-                            <template x-if="selectedMedia.length > 0">
-                                <div class="aspect-video bg-[#F4F4F5] rounded-[10px] overflow-hidden flex items-center justify-center border border-[#E4E4E7]">
-                                    <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                        <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                    </template>
-                                    <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                        <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                    </template>
-                                </div>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">24h vertical WhatsApp Status kit.</p>
+                        <div class="flex items-center gap-1 mt-2">
+                            <template x-for="ca in formatCompatibleAccounts('story_status', 'status').slice(0, 5)" :key="'fc-wa-' + ca.id">
+                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
                             </template>
-
-                            <template x-if="variants.linkedin.settings.first_comment">
-                                <div class="p-2.5 rounded-[8px] bg-[#F4F4F5] text-[11px] text-[#52525B]">
-                                    <strong class="text-[#111114]">Author Note:</strong> <span x-text="variants.linkedin.settings.first_comment"></span>
-                                </div>
-                            </template>
-
-                            <div class="pt-2 border-t border-[#E4E4E7] flex items-center justify-around text-[12px] font-medium text-[#52525B]">
-                                <span class="flex items-center gap-1"><i data-lucide="thumbs-up" class="w-3.5 h-3.5"></i> Like</span>
-                                <span class="flex items-center gap-1"><i data-lucide="message-square" class="w-3.5 h-3.5"></i> Comment</span>
-                                <span class="flex items-center gap-1"><i data-lucide="repeat" class="w-3.5 h-3.5"></i> Repost</span>
-                            </div>
-                        </div>
-
-                        <!-- 3. X (Twitter) Preview -->
-                        <div x-show="previewPlatform === 'twitter'" class="hub-card p-4 bg-white space-y-3">
-                            <div class="flex items-center justify-between">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-8 h-8 rounded-full bg-[#111111] text-white flex items-center justify-center font-semibold text-[11px]">FM</div>
-                                    <div>
-                                        <span class="text-[12px] font-semibold text-[#111114]">{{ $accountMeta['twitter']['name'] ?? 'Fmmedia Desk' }}</span>
-                                        <span class="text-[12px] text-[#52525B]">{{ $accountMeta['twitter']['username'] ?? '@fmmedia_in' }}</span>
-                                    </div>
-                                </div>
-                                <span class="text-[11px] text-[#71717A] capitalize" x-text="'Replies: ' + variants.twitter.settings.reply_settings"></span>
-                            </div>
-
-                            <p class="text-[13px] text-[#111114] leading-relaxed whitespace-pre-line" x-text="effectiveCaption('twitter') || 'Your X dispatch renders here.'"></p>
-                            <p class="text-[12px] text-[#A16207] font-medium" x-text="effectiveHashtags('twitter')"></p>
-
-                            <template x-if="selectedMedia.length > 0">
-                                <div class="rounded-[10px] overflow-hidden border border-[#E4E4E7] aspect-video">
-                                    <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                        <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                    </template>
-                                    <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                        <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                    </template>
-                                </div>
-                            </template>
-
-                            <div class="flex items-center justify-between pt-1 text-[#52525B]">
-                                <i data-lucide="message-circle" class="w-4 h-4"></i>
-                                <i data-lucide="repeat" class="w-4 h-4"></i>
-                                <i data-lucide="heart" class="w-4 h-4"></i>
-                                <i data-lucide="bar-chart-2" class="w-4 h-4"></i>
-                            </div>
-                        </div>
-
-                        <!-- 4. Facebook Preview -->
-                        <div x-show="previewPlatform === 'facebook'" class="hub-card p-4 bg-white space-y-3">
-                            <div class="flex items-center gap-2.5">
-                                <div class="w-9 h-9 rounded-full text-white flex items-center justify-center font-semibold text-[12px]" style="background-color: #1877F2;">FM</div>
-                                <div>
-                                    <span class="text-[12px] font-semibold text-[#111114] block leading-none">{{ $accountMeta['facebook']['name'] ?? 'Fmmedia Network India' }}</span>
-                                    <span class="text-[11px] text-[#52525B]">Public Page &bull; Just now</span>
-                                </div>
-                            </div>
-                            <p class="text-[13px] text-[#111114] leading-relaxed whitespace-pre-line" x-text="effectiveCaption('facebook') || 'Your Facebook Page update renders here.'"></p>
-                            <p class="text-[12px] text-[#1877F2] font-medium" x-text="effectiveHashtags('facebook')"></p>
-                            <template x-if="variants.facebook.settings.link_url">
-                                <div class="p-2.5 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] text-[11px] text-[#111114] truncate">
-                                    <span class="text-[#71717A] uppercase block text-[10px]">Attached Story Link</span>
-                                    <span class="font-semibold" x-text="variants.facebook.settings.link_url"></span>
-                                </div>
-                            </template>
-                            <template x-if="selectedMedia.length > 0">
-                                <div class="rounded-[10px] overflow-hidden border border-[#E4E4E7] aspect-video">
-                                    <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                        <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                    </template>
-                                    <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                        <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                    </template>
-                                </div>
-                            </template>
-                        </div>
-
-                        <!-- 5. YouTube Preview -->
-                        <div x-show="previewPlatform === 'youtube'" class="hub-card overflow-hidden bg-white">
-                            <div class="bg-black flex items-center justify-center" :class="currentSlideMedia() && currentSlideMedia().is_reel ? 'aspect-[9/16] max-h-[340px] mx-auto w-[210px]' : 'aspect-video'">
-                                <template x-if="selectedMedia.some(m => m.is_video)">
-                                    <video :src="selectedMedia.find(m => m.is_video).url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                </template>
-                                <template x-if="!selectedMedia.some(m => m.is_video)">
-                                    <div class="p-6 text-center text-white/70 text-[12px]">
-                                        <i data-lucide="youtube" class="w-8 h-8 mx-auto mb-1 text-[#E62117]"></i>
-                                        <span>Attach a video file to preview player</span>
-                                    </div>
-                                </template>
-                            </div>
-                            <div class="p-4 space-y-2">
-                                <div class="flex items-center justify-between gap-2">
-                                    <h4 class="font-semibold text-[14px] text-[#111114] line-clamp-2" x-text="variants.youtube.custom_title || document.getElementById('title')?.value || 'Untitled YouTube Upload'"></h4>
-                                    <span class="px-2 py-0.5 rounded bg-[#F4F4F5] text-[10px] font-semibold uppercase text-[#52525B] shrink-0" x-text="variants.youtube.settings.privacy"></span>
-                                </div>
-                                <div class="text-[11px] text-[#71717A]">{{ $accountMeta['youtube']['name'] ?? 'Fmmedia India' }}</div>
-                                <p class="text-[12px] text-[#52525B] line-clamp-3 whitespace-pre-line" x-text="effectiveCaption('youtube')"></p>
-                            </div>
-                        </div>
-
-                        <!-- 6. TikTok Preview -->
-                        <div x-show="previewPlatform === 'tiktok'" class="rounded-[16px] overflow-hidden bg-[#080808] text-white border border-[#1F1F24] max-w-[270px] mx-auto relative aspect-[9/16]">
-                            <template x-if="selectedMedia.some(m => m.is_video)">
-                                <video :src="selectedMedia.find(m => m.is_video).url" controls muted playsinline class="w-full h-full object-cover"></video>
-                            </template>
-                            <template x-if="!selectedMedia.some(m => m.is_video)">
-                                <div class="w-full h-full flex items-center justify-center p-6 text-center text-white/60 text-[12px]">
-                                    Attach a 9:16 video for TikTok preview
-                                </div>
-                            </template>
-                            <div class="pointer-events-none absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/90 via-black/45 to-transparent space-y-1">
-                                <span class="text-[12px] font-bold block">{{ $accountMeta['tiktok']['username'] ?? '@fmmediashorts' }}</span>
-                                <p class="text-[11px] text-white/90 line-clamp-2" x-text="effectiveCaption('tiktok') || 'TikTok caption preview'"></p>
-                                <p class="text-[10px] text-[#FFD426]" x-text="effectiveHashtags('tiktok')"></p>
-                            </div>
-                        </div>
-
-                        <!-- 7. Threads Preview -->
-                        <div x-show="previewPlatform === 'threads'" class="hub-card p-4 bg-white space-y-3">
-                            <div class="flex items-start gap-2.5">
-                                <div class="flex flex-col items-center shrink-0">
-                                    <div class="w-8 h-8 rounded-full bg-[#101010] text-white flex items-center justify-center font-semibold text-[11px]">FM</div>
-                                    <div class="w-0.5 flex-1 bg-[#E4E4E7] mt-1.5 min-h-[24px]"></div>
-                                </div>
-                                <div class="min-w-0 flex-1 space-y-2">
-                                    <div class="flex items-center justify-between gap-2">
-                                        <span class="text-[12px] font-semibold text-[#111114]">{{ $accountMeta['threads']['username'] ?? '@fmmedia_in' }}</span>
-                                        <span class="text-[10px] text-[#71717A] capitalize" x-text="'Replies: ' + variants.threads.settings.reply_control.replaceAll('_', ' ')"></span>
-                                    </div>
-                                    <p class="text-[13px] text-[#111114] leading-relaxed whitespace-pre-line" x-text="effectiveCaption('threads') || 'Your Threads post renders here.'"></p>
-                                    <div class="flex flex-wrap items-center gap-1.5">
-                                        <template x-if="variants.threads.settings.topic_tag">
-                                            <span class="px-2 py-0.5 rounded-full bg-[#F4F4F5] text-[11px] font-medium text-[#52525B]" x-text="variants.threads.settings.topic_tag"></span>
-                                        </template>
-                                        <span class="text-[12px] text-[#52525B] font-medium" x-text="effectiveHashtags('threads')"></span>
-                                    </div>
-                                    <template x-if="selectedMedia.length > 0">
-                                        <div class="relative rounded-[10px] overflow-hidden border border-[#E4E4E7] bg-[#F4F4F5] aspect-video">
-                                            <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                                <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                            </template>
-                                            <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                                <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                            </template>
-                                            <template x-if="selectedMedia.length > 1">
-                                                <div class="absolute bottom-2 inset-x-2 flex items-center justify-between pointer-events-none">
-                                                    <button type="button" @click="prevSlide()" class="pointer-events-auto w-7 h-7 rounded-full bg-black/70 text-white text-[12px] flex items-center justify-center">&lsaquo;</button>
-                                                    <span class="px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] tabular-nums" x-text="(slideIndex + 1) + ' / ' + selectedMedia.length"></span>
-                                                    <button type="button" @click="nextSlide()" class="pointer-events-auto w-7 h-7 rounded-full bg-black/70 text-white text-[12px] flex items-center justify-center">&rsaquo;</button>
-                                                </div>
-                                            </template>
-                                        </div>
-                                    </template>
-                                    <template x-if="selectedMedia.length === 0 && variants.threads.settings.link_attachment">
-                                        <div class="p-2.5 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] text-[11px] text-[#111114] truncate">
-                                            <span class="text-[#71717A] uppercase block text-[10px]">Link Attachment</span>
-                                            <span class="font-semibold" x-text="variants.threads.settings.link_attachment"></span>
-                                        </div>
-                                    </template>
-                                    <div class="flex items-center gap-4 pt-1 text-[#52525B]">
-                                        <i data-lucide="heart" class="w-4 h-4"></i>
-                                        <i data-lucide="message-circle" class="w-4 h-4"></i>
-                                        <i data-lucide="repeat" class="w-4 h-4"></i>
-                                        <i data-lucide="send" class="w-4 h-4"></i>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- 8. WhatsApp Preview -->
-                        <div x-show="previewPlatform === 'whatsapp'" class="rounded-[14px] overflow-hidden border border-[#E4E4E7] shadow-xs bg-[#EFEAE2]">
-                            <div class="px-3.5 py-2.5 bg-[#075E54] text-white flex items-center justify-between gap-2">
-                                <div class="flex items-center gap-2.5 min-w-0">
-                                    <div class="w-8 h-8 rounded-full bg-[#25D366] text-[#111114] flex items-center justify-center font-bold text-[11px] shrink-0">WA</div>
-                                    <div class="min-w-0">
-                                        <span class="text-[12px] font-semibold block truncate">{{ $accountMeta['whatsapp']['name'] ?? 'Fmmedia WhatsApp Desk' }}</span>
-                                        <span class="text-[10px] text-white/80 block truncate" x-text="variants.whatsapp.settings.recipient || '{{ $accountMeta['whatsapp']['username'] ?? '+91 98104 00108' }}'"></span>
-                                    </div>
-                                </div>
-                                <span class="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-medium shrink-0">Verified</span>
-                            </div>
-
-                            <div class="p-3.5 space-y-2">
-                                <div class="bg-white rounded-[10px] rounded-tl-none p-2.5 shadow-xs space-y-2 max-w-[92%]">
-                                    <template x-if="selectedMedia.length > 0">
-                                        <div class="rounded-[8px] overflow-hidden bg-[#111114]/10 aspect-video border border-[#E4E4E7]">
-                                            <template x-if="currentSlideMedia() && currentSlideMedia().has_thumbnail_image">
-                                                <img :src="currentSlideMedia().thumbnail_url" alt="" class="w-full h-full object-cover">
-                                            </template>
-                                            <template x-if="currentSlideMedia() && !currentSlideMedia().has_thumbnail_image && currentSlideMedia().is_video">
-                                                <video :src="currentSlideMedia().url" controls muted playsinline class="w-full h-full object-cover"></video>
-                                            </template>
-                                        </div>
-                                    </template>
-                                    <p class="text-[12.5px] text-[#111114] leading-relaxed whitespace-pre-line" x-text="effectiveCaption('whatsapp') || 'Your WhatsApp broadcast caption renders here.'"></p>
-                                    <template x-if="effectiveHashtags('whatsapp')">
-                                        <p class="text-[11px] text-[#075E54] font-medium" x-text="effectiveHashtags('whatsapp')"></p>
-                                    </template>
-                                    <template x-if="variants.whatsapp.settings.cta_url">
-                                        <p class="text-[11px] text-[#0284C7] underline break-all" x-text="variants.whatsapp.settings.cta_url"></p>
-                                    </template>
-                                    <div class="flex items-center justify-end gap-1 text-[10px] text-[#71717A]">
-                                        <span>Now</span>
-                                        <span class="text-[#0284C7] font-bold">&check;&check;</span>
-                                    </div>
-                                </div>
-                            </div>
                         </div>
                     </div>
+                </button>
+                @endif
+
+                @if($supportsFormat['carousel'])
+                <button type="button"
+                        @click="selectFormatOption('carousel', '')"
+                        @dblclick="selectFormatOption('carousel', ''); goToNextFrom(1)"
+                        :aria-pressed="isFormatOptionActive('carousel', '')"
+                        class="group text-left p-4 rounded-[14px] border transition-all duration-150 flex flex-col justify-between gap-3.5 cursor-pointer hover:-translate-y-1 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+                        :class="[isFormatOptionActive('carousel', '') ? 'border-primary dark:border-primary bg-primary-soft/65 dark:bg-primary/15 ring-1 ring-primary shadow-sm' : 'border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:border-primary-border hover:bg-[#F9F9FE] dark:hover:bg-[#121216]', formatPulseKey === 'carousel:' ? 'cs-card-pop' : '']">
+                    <div class="w-full h-28 rounded-[10px] border px-3 py-2 flex items-center justify-center relative overflow-hidden transition-colors"
+                         :class="isFormatOptionActive('carousel', '') ? 'bg-primary-soft dark:bg-primary/20 border-primary-border dark:border-primary/40' : 'bg-[#F4F5FF] dark:bg-[#14141A] border-[#E5E7F0] dark:border-[#22222A]'">
+                        <div class="relative flex items-center justify-center">
+                            <span class="w-14 h-[68px] rounded-[7px] bg-white/90 dark:bg-[#141418] border border-[#D4D7E5] dark:border-[#2E2E38] -rotate-6 -translate-x-5 transition-transform duration-[250ms] group-hover:-rotate-[16deg] group-hover:-translate-x-7 shadow-xs"></span>
+                            <span class="w-14 h-[68px] rounded-[7px] bg-white/90 dark:bg-[#141418] border border-[#D4D7E5] dark:border-[#2E2E38] rotate-6 translate-x-5 transition-transform duration-[250ms] group-hover:rotate-[16deg] group-hover:translate-x-7 shadow-xs"></span>
+                            <span class="absolute w-[68px] h-[68px] rounded-[8px] bg-white dark:bg-[#0B0B0D] border border-primary-border dark:border-primary/50 p-1.5 flex flex-col items-center justify-center gap-1 shadow-sm transition-transform duration-200 group-hover:-translate-y-1 group-hover:scale-105">
+                                <x-ui.icon name="layers" size="md" class="text-primary-ink dark:text-primary-dark-text" />
+                                <span class="flex gap-1">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-[#D4D7E5]"></span>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-[#D4D7E5]"></span>
+                                </span>
+                            </span>
+                        </div>
+                        <span class="absolute top-2.5 right-2.5 w-[1.375rem] h-[1.375rem] rounded-full border flex items-center justify-center transition-colors"
+                              :class="isFormatOptionActive('carousel', '') ? 'border-primary bg-primary text-[var(--color-on-primary)] cs-check-pop' : 'border-[#C5C8D9] dark:border-[#2E2E38] bg-white dark:bg-[#0B0B0D]'">
+                            <x-ui.icon name="check" class="w-3 h-3" x-show="isFormatOptionActive('carousel', '')" />
+                        </span>
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Carousel</span>
+                            <span class="px-2 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] text-[10.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="formatCompatibleAccounts('carousel', '').length + ' ready'"></span>
+                        </div>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1 leading-relaxed">Swipeable 2–20 slide photo deck with custom crops.</p>
+                        <div class="flex items-center gap-1 mt-2">
+                            <template x-for="ca in formatCompatibleAccounts('carousel', '').slice(0, 5)" :key="'fc-car-' + ca.id">
+                                <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: platformHex(ca.platform_slug) }" :title="ca.account_name"></span>
+                            </template>
+                        </div>
+                    </div>
+                </button>
+                @endif
+            </div>
+
+            <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                <a href="{{ route('content.index') }}" class="btn-base btn-secondary btn-mobile-touch">Cancel</a>
+                <button type="button" @click="goToNextFrom(1)" class="btn-base btn-primary btn-lg btn-mobile-touch">
+                    <span>Continue to Channels</span>
+                    <x-ui.icon name="arrow-right" size="md" />
+                </button>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- STEP 2: SELECT PUBLISHING CHANNELS                              -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 2"
+                 x-cloak
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="hub-card p-5 sm:p-8 space-y-6">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#1D1E2C] dark:text-[#F4F4F6]">Select publishing channels</h2>
+                        <span class="px-2.5 py-0.5 rounded-full bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text text-[11px] font-medium tabular-nums" x-text="selectedAccountIds.length + ' selected'"></span>
+                    </div>
+                    <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5">Choose accounts for <span class="font-medium text-[#1D1E2C] dark:text-[#F4F4F6]" x-text="activeFormatLabel()"></span>.</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3 shrink-0">
+                    <x-ui.checkbox ::checked="areAllCompatibleSelected()"
+                                   ::indeterminate.prop="areSomeCompatibleSelected()"
+                                   @change="toggleAllCompatible($event.target.checked)"
+                                   label="Select all compatible" />
+                    <button type="button" @click="selectedAccountIds = []; refreshSelectedPlatforms()" class="btn-base btn-ghost btn-sm">Clear</button>
                 </div>
             </div>
-        </div>
-    </form>
 
-    <!-- Sticky Mobile Quick Action Footer above Bottom Nav (< lg) -->
-    <div class="lg:hidden sticky bottom-[64px] -mx-4 px-4 py-2.5 bg-white border-t border-[#E4E4E7] flex items-center justify-between gap-2 z-20"
-         x-show="mobileStep !== 'submit'">
-        <button type="button" @click="submitForm('draft')" :disabled="submitting" class="btn-base btn-secondary btn-mobile-touch flex-1">
-            Save draft
-        </button>
-        @if(!$canDirectPublish)
-            <button type="button" @click="submitForm('submit')" :disabled="submitting" class="btn-base btn-primary btn-mobile-touch flex-1">
-                Submit
-            </button>
-        @else
-            <button type="button" @click="openScheduleModal()" :disabled="submitting" class="btn-base btn-dark btn-mobile-touch">
-                Schedule
-            </button>
-            <button type="button" @click="submitForm('publish_now')" :disabled="submitting" class="btn-base btn-primary btn-mobile-touch flex-1">
-                Publish
-            </button>
-        @endif
-    </div>
+            @if(($allAccounts ?? collect())->isEmpty())
+                <x-ui.empty-state
+                    icon="link-2"
+                    title="No connected channels yet"
+                    description="Connect a social channel first to choose publishing targets."
+                    :actionHref="route('social.accounts')"
+                    actionLabel="Connect social accounts" />
+            @else
+                <!-- Live Broadcast Constellation Bar + Smart Preset Chips -->
+                <div class="p-3.5 rounded-[12px] bg-[#F7F8FC] dark:bg-[#12131A] border border-[#E5E7F0] dark:border-[#222430] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="flex items-center -space-x-2 shrink-0 min-h-[30px]" x-show="selectedAccountObjects().length > 0">
+                            <template x-for="sa in selectedAccountObjects().slice(0, 6)" :key="'dock-' + sa.id">
+                                <span class="w-7 h-7 rounded-full text-white text-[10px] font-semibold inline-flex items-center justify-center ring-2 ring-white dark:ring-[#12131A] cs-check-pop"
+                                      :style="{ backgroundColor: platformHex(sa.platform_slug) }"
+                                      :title="sa.account_name"
+                                      x-text="platformShort(sa.platform_slug)"></span>
+                            </template>
+                            <span x-show="selectedAccountObjects().length > 6"
+                                  class="w-7 h-7 rounded-full bg-[#1D1E2C] text-white text-[10px] font-semibold inline-flex items-center justify-center ring-2 ring-white dark:ring-[#12131A]"
+                                  x-text="'+' + (selectedAccountObjects().length - 6)"></span>
+                        </div>
+                        <span class="text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] truncate"
+                              x-text="selectedAccountObjects().length > 0 ? ('Broadcasting to ' + selectedAccountObjects().length + ' of ' + compatibleAccountIds().length + ' compatible') : 'Pick at least one channel below'"></span>
+                    </div>
 
-    <!-- MEDIA LIBRARY PICKER MODAL -->
-    <x-ui.modal show="showMediaPicker" title="Select or upload brand media" description="Choose existing images, videos, and reels or upload directly from your computer." size="lg">
-        <div class="space-y-4">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-[#E4E4E7]">
-                <div class="flex items-center gap-1.5">
-                    @foreach(['all' => 'All', 'image' => 'Images', 'video' => 'Videos', 'reel' => 'Reels'] as $pk => $pl)
-                    <button type="button"
-                            @click="setPickerType('{{ $pk }}')"
-                            class="px-3 py-1.5 rounded-[8px] text-[12px] font-medium transition-colors"
-                            :class="pickerType === '{{ $pk }}' ? 'bg-[#111114] text-[#FFD426]' : 'bg-[#F4F4F5] text-[#52525B] hover:text-[#111114]'">
-                        {{ $pl }}
-                    </button>
-                    @endforeach
+                    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button type="button" @click.prevent="selectChannelPreset('visual')" class="px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#181A24] border border-[#E2E4F0] dark:border-[#262938] hover:border-primary-border hover:text-primary-ink dark:hover:text-primary-dark-text text-[11.5px] font-medium text-[#4C4F67] dark:text-[#B0B4C8] transition-colors cursor-pointer">Visual feeds</button>
+                        <button type="button" @click.prevent="selectChannelPreset('video')" class="px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#181A24] border border-[#E2E4F0] dark:border-[#262938] hover:border-primary-border hover:text-primary-ink dark:hover:text-primary-dark-text text-[11.5px] font-medium text-[#4C4F67] dark:text-[#B0B4C8] transition-colors cursor-pointer">Video first</button>
+                        <button type="button" @click.prevent="selectChannelPreset('social')" class="px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#181A24] border border-[#E2E4F0] dark:border-[#262938] hover:border-primary-border hover:text-primary-ink dark:hover:text-primary-dark-text text-[11.5px] font-medium text-[#4C4F67] dark:text-[#B0B4C8] transition-colors cursor-pointer">Text &amp; news</button>
+                        <input x-show="allAccounts.length > 4"
+                               type="text"
+                               x-model="channelSearch"
+                               placeholder="Search channel..."
+                               class="form-input !min-h-[30px] !h-[30px] !w-40 !py-0 !px-2.5 !text-[12px]">
+                    </div>
                 </div>
 
-                <div class="flex items-center gap-2">
-                    <input type="text" x-model="pickerSearch" @input.debounce.250ms="refreshLibraryAssets()" placeholder="Filter by filename..." class="form-input !min-h-[36px] !text-[12px] sm:w-44">
-                    <label class="btn-base btn-primary btn-sm cursor-pointer shrink-0">
-                        <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                        <span>Upload</span>
-                        <input type="file"
-                               multiple
-                               :disabled="mediaUploading"
-                               accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.mp4,.mov,.webm,.m4v,.ogg,.ogv"
-                               @change="uploadDirectMedia($event.target.files, $event.target)"
-                               class="sr-only">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <template x-for="acc in filteredAccounts()" :key="'acc-card-' + acc.id">
+                        <div class="rounded-[13px] border p-4 transition-all duration-150 flex flex-col justify-between gap-3 hover:-translate-y-0.5"
+                             :class="[accountCardClass(acc), lastPoppedAccountId === Number(acc.id) ? 'cs-card-pop' : '']">
+                            <div class="flex items-start justify-between gap-3">
+                                <button type="button"
+                                        @click="toggleAccount(acc)"
+                                        :disabled="getEval(acc.id).compatibility === 'unsupported'"
+                                        class="flex items-center gap-3 min-w-0 text-left flex-1 disabled:cursor-not-allowed cursor-pointer">
+                                    <span class="relative w-10 h-10 rounded-[11px] text-white font-semibold text-[12px] flex items-center justify-center shrink-0 transition-transform"
+                                          :class="lastPoppedAccountId === Number(acc.id) ? 'cs-icon-hop' : ''"
+                                          :style="'background-color:' + platformHex(acc.platform_slug)">
+                                        <span x-text="platformShort(acc.platform_slug)"></span>
+                                        <span x-show="acc.connection_status === 'connected' && !acc.is_demo_placeholder"
+                                              class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#00865A] ring-2 ring-white dark:ring-[#0B0B0D]"></span>
+                                    </span>
+                                    <div class="min-w-0">
+                                        <span class="text-[14px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6] block truncate" x-text="acc.account_name"></span>
+                                        <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block truncate" x-text="(acc.account_username || acc.platform_name) + ' · ' + acc.platform_name"></span>
+                                    </div>
+                                </button>
+
+                                <div class="flex items-center gap-2 shrink-0 pt-0.5">
+                                    <x-ui.checkbox ::checked="isAccountSelected(acc.id)"
+                                                   ::disabled="getEval(acc.id).compatibility === 'unsupported'"
+                                                   @change="toggleAccount(acc)"
+                                                   ::aria-label="'Select ' + acc.account_name" />
+                                </div>
+                            </div>
+
+                            <!-- Compatibility & Connection Row -->
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#E5E7F0] dark:border-[#1E1E24] text-[11.5px]">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="px-2 py-0.5 rounded-full font-medium"
+                                          :class="getEval(acc.id).compatibility === 'supported'
+                                            ? 'bg-[#E8F7F0] dark:bg-emerald-500/15 text-[#00865A] dark:text-emerald-400'
+                                            : (getEval(acc.id).compatibility === 'manual_required'
+                                                ? 'bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300'
+                                                : (getEval(acc.id).compatibility === 'connection_issue'
+                                                    ? 'bg-[#FEF2F2] dark:bg-rose-500/15 text-[#D92D20] dark:text-rose-400'
+                                                    : 'bg-[#F4F5FF] dark:bg-[#141418] text-[#5D6078] dark:text-[#A1A1AA]'))"
+                                          x-text="getEval(acc.id).intended_label"></span>
+
+                                    <span x-show="acc.connection_status === 'connected' && !acc.is_demo_placeholder" class="px-2 py-0.5 rounded-full bg-[#E8F7F0] dark:bg-emerald-500/15 text-[#00865A] dark:text-emerald-400 font-medium">Connected</span>
+                                    <span x-show="acc.is_demo_placeholder" class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300 font-medium">Demo token</span>
+                                    <span x-show="['reauth_required', 'disconnected', 'error'].includes(acc.connection_status)" class="px-2 py-0.5 rounded-full bg-[#FEF2F2] dark:bg-rose-500/15 text-[#D92D20] dark:text-rose-400 font-medium">Reconnect needed</span>
+                                    <span x-show="acc.connection_status === 'expiring'" class="px-2 py-0.5 rounded-full bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300 font-medium">Expiring soon</span>
+                                </div>
+
+                                <button type="button"
+                                        x-show="getEval(acc.id).suggested_type"
+                                        @click="setContentType(getEval(acc.id).suggested_type)"
+                                        class="px-2.5 py-0.5 rounded-full bg-primary text-[var(--color-on-primary)] font-medium text-[11px] hover:bg-primary-hover transition-colors cursor-pointer"
+                                        x-text="getEval(acc.id).suggested_label"></button>
+                            </div>
+
+                            <p x-show="getEval(acc.id).compatibility === 'unsupported' && getEval(acc.id).reason"
+                               class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] leading-snug"
+                               x-text="getEval(acc.id).reason"></p>
+                            <p x-show="getEval(acc.id).compatibility === 'manual_required' && getEval(acc.id).reason"
+                               class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] leading-snug"
+                               x-text="getEval(acc.id).reason"></p>
+                        </div>
+                    </template>
+                </div>
+            @endif
+
+            <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                <button type="button" @click="goToStep(1)" class="btn-base btn-secondary btn-mobile-touch">
+                    <x-ui.icon name="arrow-left" size="md" />
+                    <span>Back: Format</span>
+                </button>
+                <div class="flex flex-wrap items-center gap-3">
+                    <span class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="selectedAccountIds.length + ' selected'"></span>
+                    <button type="button" @click="goToNextFrom(2)" class="btn-base btn-primary btn-lg btn-mobile-touch">
+                        <span>Continue to Media</span>
+                        <x-ui.icon name="arrow-right" size="md" />
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- STEP 3: UPLOAD MEDIA                                            -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 3"
+                 x-cloak
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="relative hub-card p-5 sm:p-8 space-y-6 transition-colors"
+                 :class="mediaDragging ? 'ring-2 ring-primary bg-primary-soft/35 dark:bg-primary/10' : ''"
+                 @dragover.prevent="mediaDragging = true"
+                 @dragleave.prevent="mediaDragging = false"
+                 @drop.prevent="handleMediaDrop($event)">
+
+            <!-- Pure CSS 8-Dot Upload Celebration Ring (always visible on finish even after dropzone hides) -->
+            <div x-show="uploadBurstActive" x-cloak class="cs-burst-wrap" aria-hidden="true">
+                <span class="cs-burst-dot" style="--ang: 0deg"></span>
+                <span class="cs-burst-dot is-alt" style="--ang: 45deg"></span>
+                <span class="cs-burst-dot" style="--ang: 90deg"></span>
+                <span class="cs-burst-dot is-alt" style="--ang: 135deg"></span>
+                <span class="cs-burst-dot" style="--ang: 180deg"></span>
+                <span class="cs-burst-dot is-alt" style="--ang: 225deg"></span>
+                <span class="cs-burst-dot" style="--ang: 270deg"></span>
+                <span class="cs-burst-dot is-alt" style="--ang: 315deg"></span>
+            </div>
+
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#1D1E2C] dark:text-[#F4F4F6]" x-text="mediaStepHeading()"></h2>
+                        <span class="px-2 py-0.5 rounded-full bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text text-[11px] font-medium tabular-nums"
+                              x-show="selectedMedia.length > 0"
+                              x-text="selectedMedia.length + ' attached'"></span>
+                    </div>
+                    <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5" x-text="mediaStepHint()"></p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <!-- Tactile Upload Classification Pill Chips -->
+                    <div class="inline-flex items-center p-1 rounded-[9px] bg-[#F4F5FA] dark:bg-[#14151D] border border-[#E5E7F0] dark:border-[#222430] gap-0.5" role="group" aria-label="Upload media classification">
+                        @foreach([
+                            'auto' => ['Auto', 'Auto-detect media format'],
+                            'image' => ['Photo', 'Photo / Image'],
+                            'video' => ['16:9', 'Video (16:9 landscape)'],
+                            'reel' => ['9:16', 'Reel / Short (9:16 vertical)'],
+                        ] as $kindKey => [$kindShort, $kindLabel])
+                            <button type="button"
+                                    @click.prevent="uploadAssetKind = '{{ $kindKey }}'"
+                                    title="{{ $kindLabel }}"
+                                    aria-label="{{ $kindLabel }}"
+                                    class="h-7 px-2.5 rounded-[6px] text-[11.5px] font-medium transition-colors cursor-pointer"
+                                    :class="uploadAssetKind === '{{ $kindKey }}' ? 'bg-white dark:bg-[#0D0E14] text-primary-ink dark:text-primary-dark-text font-semibold shadow-xs' : 'text-[#5D6078] dark:text-[#9A9FB5] hover:text-[#141522] dark:hover:text-white'">{{ $kindShort }}</button>
+                        @endforeach
+                    </div>
+                    <button type="button" @click="openMediaPicker()" class="btn-base btn-secondary btn-sm">
+                        <x-ui.icon name="folder-open" size="sm" class="text-primary-ink dark:text-primary-dark-text" />
+                        <span>Media library</span>
+                    </button>
+                    <label class="btn-base btn-primary btn-sm cursor-pointer ui-morph-btn"
+                           :class="uploadMorphState === 'progress' ? 'is-morphing' : (uploadMorphState === 'done' ? 'is-done' : (uploadMorphState === 'error' ? 'is-error' : ''))"
+                           :style="'--morph-pct:' + uploadProgress + '%'">
+                        <span x-show="uploadMorphState !== 'idle'" class="ui-morph-bar progress-bar-striped" aria-hidden="true"></span>
+                        <span class="relative z-10 inline-flex items-center gap-1.5">
+                            <template x-if="uploadMorphState === 'idle'">
+                                <span class="inline-flex items-center gap-1.5">
+                                    <x-ui.icon name="upload" size="sm" />
+                                    <span>Browse files</span>
+                                </span>
+                            </template>
+                            <template x-if="uploadMorphState === 'progress'">
+                                <span class="px-2 py-0.5 rounded-[5px] bg-white/95 dark:bg-[#0B0B0D]/95 text-[#1D1E2C] dark:text-[#F4F4F6] text-[11px] font-medium tabular-nums"
+                                      x-text="'Uploading ' + uploadProgress + '%'"></span>
+                            </template>
+                            <template x-if="uploadMorphState === 'done'">
+                                <span class="inline-flex items-center gap-1 text-[12px] font-medium text-white">
+                                    <x-ui.icon name="check" size="sm" />
+                                    <span>Uploaded</span>
+                                </span>
+                            </template>
+                            <template x-if="uploadMorphState === 'error'">
+                                <span class="text-[12px] font-medium">Retry upload</span>
+                            </template>
+                        </span>
+                        <input type="file" multiple :accept="uploadAcceptString()" @change="uploadDirectMedia($event.target.files, $event.target)" class="sr-only">
                     </label>
                 </div>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 max-h-[55vh] overflow-y-auto pr-0.5">
-                <template x-for="asset in filteredLibraryAssets" :key="asset.id">
-                    <button type="button"
-                            @click="toggleSelectAsset(asset)"
-                            class="group relative aspect-video rounded-[10px] overflow-hidden border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD426]"
-                            :class="isSelected(asset.id) ? 'ring-2 ring-[#FFD426] border-[#111114]' : 'border-[#E4E4E7] hover:border-[#D4D4D8]'">
-                        <template x-if="asset.has_thumbnail_image">
-                            <img :src="asset.thumbnail_url" :alt="asset.original_name" class="w-full h-full object-cover">
-                        </template>
-                        <template x-if="!asset.has_thumbnail_image && asset.is_video">
-                            <video :src="asset.url" muted playsinline preload="metadata" class="w-full h-full object-cover"></video>
-                        </template>
-                        <span x-show="asset.is_video" class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-[6px] text-[10px] font-semibold bg-[#111114]/85 text-[#FFD426]" x-text="asset.is_reel ? 'Reel 9:16' : 'Video'"></span>
-                        <span class="absolute bottom-1.5 left-1.5 right-1.5 px-1.5 py-0.5 rounded-[6px] text-[11px] font-medium bg-[#111114]/80 text-white truncate block" x-text="asset.original_name"></span>
-                        <div x-show="isSelected(asset.id)" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#FFD426] text-[#111114] flex items-center justify-center shadow-xs">
-                            <i data-lucide="check" class="w-3.5 h-3.5"></i>
+            <!-- Playful Format Readiness Progress Bar -->
+            <div class="p-3 rounded-[10px] bg-[#F7F8FC] dark:bg-[#12131B] border border-[#E5E7F0] dark:border-[#222430] flex flex-wrap items-center gap-3">
+                <span class="w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 transition-colors"
+                      :class="mediaReadiness().ready ? 'bg-[#E8F7F0] dark:bg-emerald-500/20 text-[#00865A] dark:text-emerald-400 cs-check-pop' : 'bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text'">
+                    <x-ui.icon name="check" size="xs" x-show="mediaReadiness().ready" />
+                    <x-ui.icon name="upload-cloud" size="xs" x-show="!mediaReadiness().ready" />
+                </span>
+                <div class="flex-1 min-w-[160px] space-y-1">
+                    <div class="flex items-center justify-between gap-2 text-[12px]">
+                        <span class="font-medium text-[#1D1E2C] dark:text-[#F4F5FA]" x-text="mediaReadiness().label"></span>
+                        <span class="font-semibold tabular-nums" :class="mediaReadiness().ready ? 'text-[#00865A] dark:text-emerald-400' : 'text-primary-ink dark:text-primary-dark-text'" x-text="mediaReadiness().pct + '%'"></span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-[#E5E7F0] dark:bg-[#1F2230] overflow-hidden">
+                        <div class="h-full rounded-full transition-[width,background-color] duration-300"
+                             :class="mediaReadiness().ready ? 'bg-[#00865A]' : 'bg-primary'"
+                             :style="{ width: mediaReadiness().pct + '%' }"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Upload Progress, Cancellation & Retry Queue -->
+            <div x-show="uploadQueue.length > 0" x-cloak class="space-y-2">
+                <template x-for="uItem in uploadQueue" :key="uItem.uid">
+                    <div class="p-3 rounded-[10px] border bg-white dark:bg-[#0B0B0D] flex items-center gap-3"
+                         :class="uItem.status === 'error' ? 'border-[#D92D20]/35 dark:border-rose-500/40 bg-[#FEF2F2] dark:bg-[#2A1014]' : (uItem.status === 'cancelled' ? 'border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215]' : (uItem.status === 'done' ? 'border-[#00865A]/35' : 'border-[#E5E7F0] dark:border-[#1E1E24]'))">
+                        <div class="w-10 h-10 rounded-[8px] bg-[#1D1E2C] overflow-hidden shrink-0">
+                            <img x-show="!uItem.isVideo && uItem.previewUrl" :src="uItem.previewUrl" class="w-full h-full object-cover">
+                            <video x-show="uItem.isVideo && uItem.previewUrl" :src="uItem.previewUrl" muted class="w-full h-full object-cover"></video>
                         </div>
-                    </button>
+                        <div class="min-w-0 flex-1 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2 text-[12px]">
+                                <span class="font-medium text-[#1D1E2C] dark:text-[#F4F4F6] truncate" x-text="uItem.name"></span>
+                                <span class="font-medium tabular-nums shrink-0"
+                                      :class="uItem.status === 'error' ? 'text-[#D92D20] dark:text-rose-400' : (uItem.status === 'done' ? 'text-[#00865A] dark:text-emerald-400' : (uItem.status === 'cancelled' ? 'text-[#5D6078] dark:text-[#A1A1AA]' : 'text-primary-ink dark:text-primary-dark-text'))"
+                                      x-text="uItem.status === 'error' ? uItem.errorMsg : (uItem.status === 'cancelled' ? 'Cancelled' : (uItem.status === 'done' ? 'Ready' : (uItem.progress + '%')))"></span>
+                            </div>
+                            <div x-show="uItem.status === 'uploading' || uItem.status === 'done'" class="w-full h-1.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] overflow-hidden">
+                                <div class="h-full transition-[width] duration-150 rounded-full"
+                                     :class="uItem.status === 'done' ? 'bg-[#00865A]' : 'bg-primary'"
+                                     :style="'width:' + uItem.progress + '%'"></div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button"
+                                    x-show="uItem.status === 'uploading'"
+                                    @click="cancelUploadEntry(uItem)"
+                                    class="btn-base btn-secondary btn-sm !min-h-[28px] !text-[11px]">
+                                Cancel
+                            </button>
+                            <button type="button"
+                                    x-show="uItem.status === 'error' || uItem.status === 'cancelled'"
+                                    @click="retryUploadEntry(uItem)"
+                                    class="btn-base btn-soft btn-sm !min-h-[28px] !text-[11px]">
+                                Retry
+                            </button>
+                            <button type="button"
+                                    x-show="uItem.status !== 'uploading'"
+                                    @click="dismissUploadEntry(uItem.uid)"
+                                    aria-label="Remove upload item"
+                                    class="p-1 text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white">
+                                <x-ui.icon name="x" size="sm" />
+                            </button>
+                        </div>
+                    </div>
                 </template>
-                <div x-show="libraryLoading" class="col-span-full py-6 text-center text-[13px] text-[#71717A]">
-                    Loading media library...
+            </div>
+
+            <!-- Format Mismatch Suggestion -->
+            <template x-if="mediaMismatchNotice()">
+                <div class="p-3.5 rounded-[10px] bg-primary-soft dark:bg-primary/15 border border-primary-border dark:border-primary/35 text-[12.5px] font-normal text-[#1D1E2C] dark:text-[#F4F4F6] flex flex-wrap items-center justify-between gap-2">
+                    <span x-text="mediaMismatchNotice().message"></span>
+                    <button type="button" x-show="mediaMismatchNotice().actionType" @click="selectFormatOption(mediaMismatchNotice().actionType, '')"
+                            class="px-3 py-1 rounded-[7px] bg-primary text-[var(--color-on-primary)] text-[11.5px] font-medium shrink-0 hover:bg-primary-hover cursor-pointer"
+                            x-text="mediaMismatchNotice().actionLabel"></button>
                 </div>
-                <div x-show="!libraryLoading && filteredLibraryAssets.length === 0" class="col-span-full py-8 text-center text-[13px] text-[#71717A]">
-                    No matching assets. Use Upload above to add from your computer.
+            </template>
+
+            <!-- Playful Animated Fanned Dropzone with Live Progress Donut -->
+            <div x-show="selectedMedia.length === 0 || mediaUploading"
+                 class="cs-drop-zone relative rounded-[16px] border-2 border-dashed transition-all duration-200 overflow-hidden"
+                 :class="mediaDragging ? 'is-dragging border-primary bg-primary-soft scale-[1.01]' : 'border-primary-border dark:border-primary/35 bg-[#F9F9FE] dark:bg-[#121215] hover:border-primary hover:bg-primary-soft/45 dark:hover:bg-[#16161C]'">
+
+                <!-- Live Radial Progress Stage while Uploading -->
+                <div x-show="mediaUploading" x-cloak class="py-10 px-6 text-center space-y-3">
+                    <div class="relative w-20 h-20 mx-auto">
+                        <svg class="w-20 h-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
+                            <circle cx="40" cy="40" r="34" fill="none" stroke="currentColor" stroke-width="6" class="text-[#E5E7F0] dark:text-[#232634]" />
+                            <circle cx="40" cy="40" r="34" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"
+                                    class="text-primary transition-[stroke-dashoffset] duration-150"
+                                    stroke-dasharray="213.6"
+                                    :stroke-dashoffset="Math.max(0, 213.6 - (213.6 * uploadProgress / 100))" />
+                        </svg>
+                        <span class="absolute inset-0 flex items-center justify-center text-[15px] font-semibold tabular-nums text-[#141522] dark:text-[#F4F5FA]" x-text="uploadProgress + '%'"></span>
+                    </div>
+                    <p class="text-[14.5px] font-semibold text-[#141522] dark:text-[#F4F5FA]" x-text="uploadStageLabel(uploadProgress)"></p>
+                    <p class="text-[12px] text-[#686B84] dark:text-[#8E93AA]">Hang tight — large videos upload in resumable chunks.</p>
+                </div>
+
+                <!-- Interactive Fanned Card Empty State -->
+                <label x-show="!mediaUploading" class="block py-12 px-6 text-center cursor-pointer space-y-4">
+                    <input type="file" x-ref="stepFileInput" multiple :accept="uploadAcceptString()" @change="uploadDirectMedia($event.target.files, $event.target)" class="sr-only">
+
+                    <!-- Fanned Mini Media Cards Illustration -->
+                    <div class="relative h-20 w-40 mx-auto flex items-center justify-center">
+                        <span class="cs-drop-fan-left w-12 h-14 rounded-[9px] bg-white dark:bg-[#191B24] border border-[#D9DCEB] dark:border-[#2C3042] -rotate-[8deg] -translate-x-5 shadow-xs flex items-center justify-center text-[#70748B] dark:text-[#9A9FB5]">
+                            <x-ui.icon name="video" size="sm" />
+                        </span>
+                        <span class="cs-drop-fan-right w-12 h-14 rounded-[9px] bg-white dark:bg-[#191B24] border border-[#D9DCEB] dark:border-[#2C3042] rotate-[8deg] translate-x-5 shadow-xs flex items-center justify-center text-[#70748B] dark:text-[#9A9FB5]">
+                            <x-ui.icon name="layers" size="sm" />
+                        </span>
+                        <span class="cs-drop-fan-center absolute w-14 h-16 rounded-[12px] bg-primary text-[var(--color-on-primary)] shadow-md flex items-center justify-center"
+                              :class="mediaDragging ? 'cs-drop-bounce' : ''">
+                            <x-ui.icon name="upload-cloud" size="xl" />
+                        </span>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <p class="text-[16px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]"
+                           x-text="mediaDragging ? 'Let go to drop it right in' : (contentType === 'video_post' ? 'Drop a video clip here or click to browse' : 'Drop photos or videos here to get started')"></p>
+                        <div class="flex flex-wrap items-center justify-center gap-2 text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">
+                            <span class="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#24242D] font-medium"
+                                  x-text="contentType === 'story_status' ? 'Best: 9:16 vertical' : (contentType === 'carousel' ? 'Best: 2–20 slides (1:1 or 4:5)' : (contentType === 'video_post' ? 'MP4 · MOV · WebM' : 'PNG · JPG · WebP'))"></span>
+                            <span>Max {{ (int) ($maxUploadSizeMb ?? 100) }} MB</span>
+                            <span>&middot;</span>
+                            <span>Paste with Ctrl+V</span>
+                        </div>
+                    </div>
+                </label>
+            </div>
+
+            <!-- Dedicated Video Player, Metadata, Trim & Thumbnail Cover Tool -->
+            <template x-if="contentType === 'video_post' && primaryVideoMedia()">
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    <div class="lg:col-span-7 p-3.5 rounded-[12px] bg-[#141418] text-white space-y-3 border border-[#24242D]">
+                        <div class="rounded-[9px] overflow-hidden bg-black aspect-video">
+                            <video x-ref="studioVideoPlayer" :src="primaryVideoMedia().url" :poster="previewThumbnailUrl()" controls playsinline @loadedmetadata="onVideoMetadataLoaded($event)" @timeupdate="onVideoTimeUpdate($event)" class="w-full h-full object-contain"></video>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-white/80">
+                            <span class="font-medium truncate" x-text="primaryVideoMedia().original_name"></span>
+                            <span class="tabular-nums shrink-0 text-white/65" x-text="[primaryVideoMedia().formatted_size, primaryVideoMedia().width ? (primaryVideoMedia().width + 'x' + primaryVideoMedia().height) : null, Number(primaryVideoMedia().duration_seconds || videoDetectedDuration) ? formatSeconds(primaryVideoMedia().duration_seconds || videoDetectedDuration) : null].filter(Boolean).join(' · ')"></span>
+                        </div>
+                    </div>
+
+                    <div class="lg:col-span-5 space-y-4">
+                        @if($ffmpegAvailable ?? false)
+                            <div class="p-4 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-3" x-show="ffmpegAvailable && Number(primaryVideoMedia().duration_seconds || videoDetectedDuration) > 0">
+                                <div class="flex justify-between text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] tabular-nums">
+                                    <span>FFmpeg clip trim window</span>
+                                    <span class="text-primary-ink dark:text-primary-dark-text" x-text="formatSeconds(videoTrim.start || 0) + ' – ' + formatSeconds(videoTrim.end || primaryVideoMedia().duration_seconds || 0)"></span>
+                                </div>
+                                <div class="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <span class="text-[11px] text-[#5D6078] dark:text-[#A1A1AA] block mb-1">Start</span>
+                                        <input type="range" min="0" :max="Math.max(1, Number(primaryVideoMedia().duration_seconds || videoDetectedDuration) - 1)" step="0.5" x-model.number="videoTrim.start" @input="seekVideoTo(videoTrim.start)" class="w-full accent-primary">
+                                    </div>
+                                    <div>
+                                        <span class="text-[11px] text-[#5D6078] dark:text-[#A1A1AA] block mb-1">End</span>
+                                        <input type="range" min="1" :max="Math.max(1, Number(primaryVideoMedia().duration_seconds || videoDetectedDuration))" step="0.5" x-model.number="videoTrim.end" class="w-full accent-primary">
+                                    </div>
+                                </div>
+                            </div>
+                        @endif
+
+                        <div class="p-4 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-3">
+                            <div class="flex items-center justify-between">
+                                <span class="text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6]">Thumbnail cover</span>
+                                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                                      :class="previewThumbnailUrl() ? 'bg-[#E8F7F0] dark:bg-emerald-500/15 text-[#00865A] dark:text-emerald-400' : 'bg-[#F4F5FF] dark:bg-[#18181E] text-[#5D6078] dark:text-[#A1A1AA]'"
+                                      x-text="previewThumbnailUrl() ? 'Custom cover set' : 'Auto frame'"></span>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" @click="captureCurrentVideoFrame()" :disabled="thumbnailUploading" class="btn-base btn-primary btn-sm flex-1">
+                                    <x-ui.icon name="camera" size="sm" />
+                                    <span x-text="thumbnailUploading ? 'Capturing...' : 'Capture video frame'"></span>
+                                </button>
+                                <label class="btn-base btn-secondary btn-sm cursor-pointer">
+                                    <x-ui.icon name="image-plus" size="sm" />
+                                    <span>Upload cover</span>
+                                    <input type="file" accept="image/jpeg,image/png,image/webp" @change="uploadCustomThumbnail($event.target.files, $event.target)" class="sr-only">
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center gap-2">
+                            <label class="btn-base btn-secondary btn-sm flex-1 cursor-pointer">
+                                <x-ui.icon name="refresh-cw" size="sm" />
+                                <span>Replace video</span>
+                                <input type="file" :accept="uploadAcceptString()" @change="replaceSlideMedia(selectedMedia.findIndex(m => m.id === primaryVideoMedia().id), $event.target.files, $event.target)" class="sr-only">
+                            </label>
+                            <button type="button" @click="removeMedia(primaryVideoMedia().id)" class="btn-base btn-danger-outline btn-sm">
+                                <x-ui.icon name="trash-2" size="sm" />
+                                <span>Remove</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </template>
+
+            <!-- Images / Story / Status / Carousel Slide Manager Grid -->
+            <div x-show="selectedMedia.length > 0 && !(contentType === 'video_post' && selectedMedia.length === 1 && primaryVideoMedia())"
+                 class="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                <template x-for="(item, idx) in selectedMedia" :key="'slide-card-' + item.id">
+                    <div class="group rounded-[12px] overflow-hidden border bg-white dark:bg-[#0B0B0D] flex flex-col transition-all duration-150 hover:border-primary-border dark:hover:border-primary/45 hover:-translate-y-0.5"
+                         :class="[dragSlideIdx === idx ? 'ring-2 ring-primary border-primary opacity-60 scale-[0.97] rotate-1' : (dragOverSlideIdx === idx ? 'ring-2 ring-dashed ring-primary border-primary scale-[1.02]' : 'border-[#E5E7F0] dark:border-[#1E1E24]'), freshAssetIds[item.id] ? 'cs-slide-in' : '']"
+                         draggable="true"
+                         @dragstart="dragSlideIdx = idx"
+                         @dragend="dragSlideIdx = null; dragOverSlideIdx = null"
+                         @dragover.prevent="if (dragSlideIdx !== null && dragSlideIdx !== idx) dragOverSlideIdx = idx"
+                         @dragleave="if (dragOverSlideIdx === idx) dragOverSlideIdx = null"
+                         @drop.prevent="dropReorderSlide(idx)">
+
+                        <div class="relative bg-[#141418] overflow-hidden"
+                             :class="contentType === 'story_status' ? 'aspect-[9/16] max-h-[300px]' : 'aspect-square'">
+                            <template x-if="item.is_purged">
+                                <div class="w-full h-full flex items-center justify-center bg-[#F9F9FE] dark:bg-[#121215] text-[#5D6078] dark:text-[#A1A1AA] text-[12px] font-medium">Freed asset</div>
+                            </template>
+                            <template x-if="!item.is_purged && item.has_thumbnail_image && !item.is_video">
+                                <img :src="item.thumbnail_url || item.url" class="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]">
+                            </template>
+                            <template x-if="!item.is_purged && item.is_video">
+                                <video :src="item.url" :poster="item.thumbnail_url || ''" muted playsinline preload="metadata" class="w-full h-full object-cover"></video>
+                            </template>
+
+                            <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-black/75 text-white tabular-nums backdrop-blur-[2px]"
+                                  x-text="(contentType === 'carousel' ? ('Slide ' + (idx + 1)) : (idx + 1)) + ' · ' + mediaAspectLabel(item)"></span>
+
+                            <button type="button" @click="removeMedia(item.id)" aria-label="Remove slide"
+                                    class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-black/75 text-white hover:bg-[#D92D20] flex items-center justify-center transition-colors cursor-pointer">
+                                <x-ui.icon name="x" size="sm" />
+                            </button>
+
+                            <template x-if="item.is_video && !item.is_purged">
+                                <button type="button" @click="previewMediaItem = item" aria-label="Play video"
+                                        class="absolute inset-0 m-auto w-10 h-10 rounded-full bg-primary text-[var(--color-on-primary)] flex items-center justify-center cursor-pointer shadow-md hover:scale-105 transition-transform">
+                                    <x-ui.icon name="play" size="md" class="ml-0.5" />
+                                </button>
+                            </template>
+                        </div>
+
+                        <div class="p-3 bg-white dark:bg-[#0B0B0D] space-y-2 border-t border-[#E5E7F0] dark:border-[#1E1E24]">
+                            <div class="flex items-center justify-between gap-1 text-[11.5px]">
+                                <span class="font-medium text-[#1D1E2C] dark:text-[#F4F4F6] truncate" x-text="item.original_name"></span>
+                                <span class="text-[#5D6078] dark:text-[#A1A1AA] shrink-0 tabular-nums" x-text="item.formatted_size"></span>
+                            </div>
+
+                            <div class="flex items-center justify-between gap-1">
+                                <div class="flex items-center gap-1">
+                                    <button type="button" @click="moveMedia(idx, -1)" :disabled="idx === 0" aria-label="Move slide left" class="w-7 h-7 rounded-[7px] border border-[#E5E7F0] dark:border-[#1E1E24] text-[#1D1E2C] dark:text-[#F4F4F6] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D] disabled:opacity-30 flex items-center justify-center">
+                                        <x-ui.icon name="chevron-left" size="sm" />
+                                    </button>
+                                    <button type="button" @click="moveMedia(idx, 1)" :disabled="idx === selectedMedia.length - 1" aria-label="Move slide right" class="w-7 h-7 rounded-[7px] border border-[#E5E7F0] dark:border-[#1E1E24] text-[#1D1E2C] dark:text-[#F4F4F6] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D] disabled:opacity-30 flex items-center justify-center">
+                                        <x-ui.icon name="chevron-right" size="sm" />
+                                    </button>
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <button type="button" x-show="!item.is_video" @click="openCropModal(item, contentType === 'story_status' ? '9:16' : (contentType === 'carousel' ? '4:5' : 'original'))" class="h-7 px-2 rounded-[7px] border border-[#E5E7F0] dark:border-[#1E1E24] text-[11px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D] cursor-pointer">Crop</button>
+                                    <label class="h-7 px-2 rounded-[7px] border border-[#E5E7F0] dark:border-[#1E1E24] text-[11px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D] inline-flex items-center cursor-pointer">
+                                        <span>Replace</span>
+                                        <input type="file" :accept="uploadAcceptString()" @change="replaceSlideMedia(idx, $event.target.files, $event.target)" class="sr-only">
+                                    </label>
+                                    <button type="button" @click="toggleSlideDetails(item.id)" class="h-7 px-2 rounded-[7px] text-[11px] font-medium cursor-pointer" :class="expandedSlideIds[item.id] ? 'bg-primary text-[var(--color-on-primary)]' : 'text-[#5D6078] dark:text-[#A1A1AA] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D]'">Alt</button>
+                                </div>
+                            </div>
+
+                            <div x-show="expandedSlideIds[item.id] && slideMeta[item.id]" x-cloak class="pt-1.5 space-y-1.5 border-t border-[#E5E7F0] dark:border-[#1E1E24]">
+                                <input type="text" :value="(slideMeta[item.id] && slideMeta[item.id].alt) || ''" @input="setSlideField(item.id, 'alt', $event.target.value)" placeholder="Descriptive alt text" class="form-input !min-h-[32px] !py-1 !px-2.5 !text-[11.5px]">
+                                <input x-show="contentType === 'carousel'" type="text" :value="(slideMeta[item.id] && slideMeta[item.id].caption) || ''" @input="setSlideField(item.id, 'caption', $event.target.value)" placeholder="Slide note" class="form-input !min-h-[32px] !py-1 !px-2.5 !text-[11.5px]">
+                            </div>
+                        </div>
+                    </div>
+                </template>
+
+                <label x-show="contentType !== 'video_post'" class="rounded-[11px] border-2 border-dashed border-primary-border dark:border-primary/35 hover:border-primary bg-[#F9F9FE] dark:bg-[#121215] hover:bg-primary-soft/45 transition-all flex flex-col items-center justify-center p-4 min-h-[200px] text-center gap-2 cursor-pointer group">
+                    <span class="w-10 h-10 rounded-[9px] bg-primary text-[var(--color-on-primary)] flex items-center justify-center transition-transform duration-150 group-hover:scale-105"><x-ui.icon name="plus" size="md" /></span>
+                    <span class="text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6]" x-text="contentType === 'carousel' ? 'Add slide' : 'Add more media'"></span>
+                    <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">Drop, browse or paste</span>
+                    <input type="file" multiple :accept="uploadAcceptString()" @change="uploadDirectMedia($event.target.files, $event.target)" class="sr-only">
+                </label>
+            </div>
+
+            <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                <button type="button" @click="goToStep(2)" class="btn-base btn-secondary btn-mobile-touch">
+                    <x-ui.icon name="arrow-left" size="md" />
+                    <span>Back: Channels</span>
+                </button>
+                <div class="flex flex-wrap items-center gap-3">
+                    <span class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums" x-text="selectedMedia.length + ' asset(s) attached'"></span>
+                    <button type="button" @click="goToNextFrom(3)" class="btn-base btn-primary btn-lg btn-mobile-touch">
+                        <span>Continue to Content</span>
+                        <x-ui.icon name="arrow-right" size="md" />
+                    </button>
                 </div>
             </div>
-        </div>
+        </section>
 
-        <x-slot:footer>
-            <button type="button" @click="showMediaPicker = false" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">Done</button>
-        </x-slot:footer>
-    </x-ui.modal>
-
-    <!-- SHARE /blogs ARTICLE INTO SOCIAL STUDIO MODAL -->
-    <x-ui.modal show="showBlogPickerModal" title="Promote a /blogs story" description="Select a published story to import headline, excerpt, story URL, and cover visual." size="lg">
-        <div class="space-y-2.5 max-h-[55vh] overflow-y-auto">
-            @forelse($recentBlogs ?? [] as $bItem)
-            <button type="button"
-                    @click="importBlogStory({{ json_encode($bItem) }})"
-                    class="w-full text-left p-3.5 rounded-[10px] border border-[#E4E4E7] hover:border-[#111114] hover:bg-[#FFFBEB] transition-colors flex items-center gap-3.5">
-                @if(!empty($bItem['cover_url']))
-                    <img src="{{ $bItem['cover_url'] }}" alt="{{ $bItem['title'] }}" class="w-16 h-12 object-cover rounded-[6px] border border-[#E4E4E7] shrink-0">
-                @endif
-                <div class="min-w-0 flex-1">
-                    <span class="text-[11px] font-semibold uppercase text-[#71717A]">{{ $bItem['category'] }} @if(!empty($bItem['location'])) &bull; {{ $bItem['location'] }} @endif</span>
-                    <span class="font-semibold text-[13px] text-[#111114] block truncate">{{ $bItem['title'] }}</span>
-                    <p class="text-[12px] text-[#52525B] line-clamp-1 mt-0.5">{{ $bItem['excerpt'] }}</p>
-                </div>
-            </button>
-            @empty
-            <p class="text-[13px] text-[#71717A] py-4 text-center">No published /blogs stories available yet.</p>
-            @endforelse
-        </div>
-    </x-ui.modal>
-
-    <!-- UTM LINK BUILDER MODAL -->
-    <x-ui.modal show="showUtmModal" title="UTM campaign link builder" description="Build tracked attribution links and insert cleanly into your post." size="sm">
-        <div class="space-y-3">
-            <div>
-                <label class="form-label">Destination URL <span class="text-[#DC2626]">*</span></label>
-                <input type="url" x-model="utm.url" class="form-input" placeholder="https://fmmedia.in/blogs/...">
-            </div>
-            <div class="grid grid-cols-2 gap-3">
+        <!-- =============================================================== -->
+        <!-- STEP 4: CONFIGURE CAPTION, TITLE & ACCOUNT CONTENT              -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 4"
+                 x-cloak
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="hub-card p-5 sm:p-8 space-y-6">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
                 <div>
-                    <label class="form-label">utm_source</label>
-                    <input type="text" x-model="utm.source" class="form-input" placeholder="social">
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#1D1E2C] dark:text-[#F4F4F6]">Caption, title &amp; channel copy</h2>
+                        <x-ui.tooltip text="Start unified or switch to per-account tabs to customize copy independently." position="right" />
+                    </div>
+                    <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5">Write unified copy once or tailor metadata for each destination.</p>
                 </div>
-                <div>
-                    <label class="form-label">utm_medium</label>
-                    <input type="text" x-model="utm.medium" class="form-input" placeholder="fmmedia">
+
+                <div data-tab-glide="segmented" class="relative inline-flex p-1 rounded-[9px] bg-[#F4F5FF] dark:bg-[#141418] border border-[#E5E7F0] dark:border-[#1E1E24] shrink-0" role="tablist">
+                    <button type="button"
+                            @click="editMode = 'unified'"
+                            :aria-selected="(editMode === 'unified').toString()"
+                            class="px-3.5 py-1.5 rounded-[7px] text-[12.5px] font-medium transition-colors cursor-pointer"
+                            :class="editMode === 'unified' ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white'">Unified</button>
+                    <button type="button"
+                            @click="editMode = 'per_platform'; ensureActiveAccountTab()"
+                            :aria-selected="(editMode === 'per_platform').toString()"
+                            class="px-3.5 py-1.5 rounded-[7px] text-[12.5px] font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                            :class="editMode === 'per_platform' ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white'">
+                        <span>Per account</span>
+                        <span x-show="customizedCount() > 0" class="px-1.5 py-0.5 rounded-full bg-primary text-[var(--color-on-primary)] text-[10.5px] font-semibold leading-none" x-text="customizedCount()"></span>
+                    </button>
                 </div>
             </div>
-            <div>
-                <label class="form-label">utm_campaign</label>
-                <input type="text" x-model="utm.campaign" class="form-input" placeholder="india_dispatch_dec">
-            </div>
-            <div class="p-2.5 rounded-[8px] bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-mono text-[#111114] break-all" x-text="builtUtmUrl() || 'Enter a destination URL above...'"></div>
-        </div>
-        <x-slot:footer>
-            <button type="button" @click="showUtmModal = false" class="btn-base btn-secondary btn-mobile-touch w-full sm:w-auto">Cancel</button>
-            <button type="button" @click="insertUtmIntoCaption()" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">Insert tracked link</button>
-        </x-slot:footer>
-    </x-ui.modal>
 
-    <!-- CAPTION TEMPLATES MODAL -->
-    <x-ui.modal show="showTemplateModal" title="Insert caption template" description="Select a format to replace your current draft copy." size="md">
-        <div class="space-y-2.5">
-            @foreach($captionTemplates as $tmpl)
-            <button type="button"
-                    @click="insertTemplate({{ json_encode($tmpl->content) }})"
-                    class="w-full text-left p-3.5 rounded-[10px] border border-[#E4E4E7] hover:border-[#EAB308] hover:bg-[#FFFBEB] transition-colors">
-                <span class="font-semibold text-[13px] text-[#111114] block">{{ $tmpl->title }}</span>
-                <p class="text-[12px] text-[#52525B] line-clamp-2 mt-1">{{ $tmpl->content }}</p>
-            </button>
-            @endforeach
-        </div>
-    </x-ui.modal>
-
-    <!-- HASHTAG LIBRARY MODAL -->
-    <x-ui.modal show="showHashtagModal" title="Hashtag groups" description="Append curated hashtag sets to your post." size="md">
-        <div class="space-y-2.5">
-            @foreach($hashtagTemplates as $ht)
-            <div class="p-3.5 rounded-[10px] border border-[#E4E4E7] bg-[#F4F4F5] flex items-center justify-between gap-3">
-                <div class="min-w-0">
-                    <span class="font-semibold text-[13px] text-[#111114] block">{{ $ht->name }}</span>
-                    <p class="text-[12px] text-[#A16207] font-medium mt-0.5 truncate">{{ $ht->tags }}</p>
+            <!-- Post Title & Campaign/Category -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 pb-5 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div class="lg:col-span-6">
+                    <label for="title" class="form-label !mb-1">Post title <span class="text-[#D92D20] dark:text-rose-400">*</span></label>
+                    <input type="text" id="title" name="title" required value="{{ $initialTitle }}" x-model="masterTitle" class="form-input" placeholder="Short internal title (and YouTube default title)">
                 </div>
-                <button type="button" @click="insertHashtags({{ json_encode($ht->tags) }})" class="btn-base btn-primary btn-sm shrink-0">
-                    Insert
+                <div class="lg:col-span-3">
+                    <label class="form-label !mb-1">Campaign</label>
+                    <x-ui.select name="campaign_id"
+                                 :value="(string) old('campaign_id', $seedSource?->campaign_id ?? '')"
+                                 :options="$campOpts"
+                                 placeholder="No campaign"
+                                 :searchable="count($campOpts) > 6" />
+                </div>
+                <div class="lg:col-span-3">
+                    <label class="form-label !mb-1">Category</label>
+                    <x-ui.select name="category_id"
+                                 :value="(string) $defaultCategorySelection"
+                                 :options="$catOpts"
+                                 placeholder="Select category"
+                                 :searchable="count($catOpts) > 6" />
+                </div>
+            </div>
+
+            <!-- UNIFIED CONTENT MODE -->
+            <div x-show="editMode === 'unified'" class="space-y-4">
+                <div class="rounded-[12px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15 transition-all">
+                    <!-- Docked Composer Formatting Toolbar -->
+                    <div class="px-3 py-2.5 bg-[#F9F9FE] dark:bg-[#121215] border-b border-[#E5E7F0] dark:border-[#1E1E24] rounded-t-[11px] flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" @click="showTemplateModal = true" class="btn-base btn-secondary btn-sm"><x-ui.icon name="file-text" size="sm" class="text-primary-ink dark:text-primary-dark-text" /><span>Templates</span></button>
+                            <button type="button" @click="showHashtagModal = true" class="btn-base btn-secondary btn-sm"><x-ui.icon name="hash" size="sm" class="text-primary-ink dark:text-primary-dark-text" /><span>Hashtags</span></button>
+                            <button type="button" @click="showBlogPickerModal = true" class="btn-base btn-secondary btn-sm"><x-ui.icon name="newspaper" size="sm" class="text-primary-ink dark:text-primary-dark-text" /><span>Promote blog</span></button>
+                            <button type="button" @click="showUtmModal = true" class="btn-base btn-secondary btn-sm"><x-ui.icon name="link" size="sm" class="text-primary-ink dark:text-primary-dark-text" /><span>UTM</span></button>
+                            <button type="button" @click="boldSelection()" class="btn-base btn-secondary btn-sm !px-3" title="Bold selected text"><strong>B</strong></button>
+
+                            <div class="relative" x-data="{ emojiOpen: false }" @click.outside="emojiOpen = false">
+                                <button type="button" @click="emojiOpen = !emojiOpen" class="btn-base btn-secondary btn-sm">
+                                    <x-ui.icon name="sparkles" size="sm" class="text-primary-ink dark:text-primary-dark-text" />
+                                    <span>Emoji</span>
+                                </button>
+                                <div x-show="emojiOpen" x-cloak
+                                     x-transition:enter="ease-out duration-150"
+                                     x-transition:enter-start="opacity-0 scale-95"
+                                     x-transition:enter-end="opacity-100 scale-100"
+                                     class="absolute left-0 mt-1.5 p-2 rounded-[10px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-6 gap-1 w-48 z-30"
+                                     style="box-shadow: var(--shadow-dropdown);">
+                                    @foreach(['✨', '🚀', '📌', '🔥', '👇', '✅', '🎥', '📸', '💡', '📣', '⚡', '❤️'] as $em)
+                                        <button type="button" @click="insertAtCursor('{{ $em }} '); emojiOpen = false" class="w-7 h-7 rounded-[6px] hover:bg-[#F4F5FF] dark:hover:bg-[#1B1B22] text-[15px] flex items-center justify-center cursor-pointer transition-transform duration-100 active:scale-90">{{ $em }}</button>
+                                    @endforeach
+                                </div>
+                            </div>
+                        </div>
+                        <span class="text-[11.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA] hidden sm:inline tabular-nums" x-text="inheritingCount() + ' synced · ' + customizedCount() + ' tailored'"></span>
+                    </div>
+
+                    <textarea id="default_caption"
+                              x-ref="captionInput"
+                              name="default_caption"
+                              rows="6"
+                              x-model="masterCaption"
+                              class="w-full px-4 py-3.5 bg-transparent border-0 focus:outline-none focus:ring-0 text-[13.5px] text-[#1D1E2C] dark:text-[#F4F4F6] placeholder-[#8E92A6] dark:placeholder-[#71717A] leading-relaxed resize-y"
+                              placeholder="Write your primary post caption..."></textarea>
+
+                    <!-- Capacity & Count Footer Bar -->
+                    <div class="px-4 py-2.5 bg-[#F9F9FE] dark:bg-[#121215] border-t border-[#E5E7F0] dark:border-[#1E1E24] rounded-b-[11px] space-y-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] tabular-nums">
+                            <span class="sm:hidden" x-text="inheritingCount() + ' synced · ' + customizedCount() + ' tailored'"></span>
+                            <span class="hidden sm:inline" x-text="tightestPlatformLimit() ? ('Tightest selected limit: ' + tightestPlatformLimit() + ' chars') : 'Flexible character budget'"></span>
+                            <span class="font-medium"
+                                  :class="tightestPlatformLimit() && masterCaption.length > tightestPlatformLimit() ? 'text-[#D92D20] dark:text-rose-400' : 'text-[#1D1E2C] dark:text-[#F4F4F6]'"
+                                  x-text="wordCount + ' words · ' + masterCaption.length + ' chars'"></span>
+                        </div>
+                        <div x-show="tightestPlatformLimit()" class="w-full h-1 rounded-full bg-[#E5E7F0] dark:bg-[#1E1E24] overflow-hidden">
+                            <div class="h-full rounded-full transition-[width,background-color] duration-150"
+                                 :class="masterCaption.length > tightestPlatformLimit() ? 'bg-[#D92D20]' : (masterCaption.length > (tightestPlatformLimit() * 0.85) ? 'bg-[#D97706]' : 'bg-primary')"
+                                 :style="'width:' + Math.min(100, tightestPlatformLimit() ? Math.round((masterCaption.length / tightestPlatformLimit()) * 100) : 0) + '%'"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div class="lg:col-span-8">
+                        <label for="default_hashtags" class="form-label !mb-1">Hashtags</label>
+                        <div class="flex items-center gap-2">
+                            <input type="text" id="default_hashtags" name="default_hashtags" value="{{ $initialHashtags }}" x-model="masterHashtags" class="form-input flex-1" placeholder="#Brand #News #Update">
+                            <span class="text-[12px] font-medium tabular-nums shrink-0 px-2.5 py-2 rounded-[8px] bg-[#F4F5FF] dark:bg-[#141418] border border-[#E5E7F0] dark:border-[#1E1E24]"
+                                  :class="hashtagCount(masterHashtags) > 30 ? 'text-[#D92D20] dark:text-rose-400' : 'text-[#5D6078] dark:text-[#A1A1AA]'"
+                                  x-text="hashtagCount(masterHashtags) + '/30'"></span>
+                        </div>
+                    </div>
+
+                    <div class="lg:col-span-4">
+                        <label for="internal_notes" class="form-label !mb-1">Internal editor notes</label>
+                        <input id="internal_notes" name="internal_notes" type="text" value="{{ old('internal_notes', $seedSource?->internal_notes ?? '') }}" class="form-input" placeholder="Optional team note">
+                    </div>
+                </div>
+
+                <!-- Image Alt Text Accessibility Strip -->
+                <template x-if="selectedMedia.some(m => !m.is_video)">
+                    <div class="p-4 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6]">Image accessibility (Alt text)</span>
+                            <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">Shared across supported platforms</span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <template x-for="(img, iIdx) in selectedMedia.filter(m => !m.is_video)" :key="'alt-step4-' + img.id">
+                                <div class="flex items-center gap-2">
+                                    <img :src="img.thumbnail_url || img.url" class="w-9 h-9 rounded-[7px] object-cover border border-[#E5E7F0] dark:border-[#1E1E24] shrink-0">
+                                    <input type="text"
+                                           :value="(slideMeta[img.id] && slideMeta[img.id].alt) || ''"
+                                           @input="setSlideField(img.id, 'alt', $event.target.value)"
+                                           :placeholder="'Alt text for image ' + (iIdx + 1)"
+                                           class="form-input !min-h-[34px] !py-1 !text-[12px]">
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+            </div>
+
+            <!-- PER-ACCOUNT CUSTOMIZATION MODE -->
+            <div x-show="editMode === 'per_platform'" class="space-y-4">
+                <div x-show="selectedAccountObjects().length === 0" class="p-6 rounded-[10px] border border-dashed border-[#C5C8D9] dark:border-[#2C2C36] text-center text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">
+                    Select at least one destination in Step 2 to customize per channel.
+                </div>
+
+                <div x-show="selectedAccountObjects().length > 0" class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <template x-for="acc in selectedAccountObjects()" :key="'ed-tab-' + acc.id">
+                        <button type="button"
+                                @click="activeAccountTabId = acc.id; previewAccountId = acc.id"
+                                class="min-h-[36px] px-3 rounded-[9px] text-[12.5px] font-medium whitespace-nowrap shrink-0 border inline-flex items-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+                                :class="Number(activeAccountTabId) === Number(acc.id) ? 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text border-primary' : 'bg-white dark:bg-[#0B0B0D] text-[#5D6078] dark:text-[#A1A1AA] border-[#E5E7F0] dark:border-[#1E1E24] hover:bg-[#F9F9FE] dark:hover:bg-[#141418]'">
+                            <span class="w-2 h-2 rounded-full" :style="'background-color:' + platformHex(acc.platform_slug)"></span>
+                            <span x-text="acc.account_name"></span>
+                            <span x-show="lockedAccounts[acc.id]" class="w-1.5 h-1.5 rounded-full bg-primary" title="Custom override active"></span>
+                        </button>
+                    </template>
+                </div>
+
+                @foreach($allAccounts ?? [] as $acc)
+                    @php
+                        $aKey = 'account_' . $acc->id;
+                        $slug = $acc->platform_slug;
+                    @endphp
+                    <div x-show="editMode === 'per_platform' && selectedAccountIds.includes({{ $acc->id }}) && Number(activeAccountTabId) === {{ $acc->id }}"
+                         class="p-5 rounded-[12px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-[#F9F9FE] dark:bg-[#121215] space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                            <div>
+                                <span class="text-[14px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6] block">{{ $acc->platform?->name ?? ucfirst($slug) }} &middot; {{ $acc->account_name }}</span>
+                                <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]" x-text="lockedAccounts[{{ $acc->id }}] ? 'Using custom copy for this channel' : 'Synced with Unified caption until edited'"></span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                @if($slug === 'twitter')
+                                    <button type="button" @click="trimAccountLimit({{ $acc->id }}, 280)" class="btn-base btn-secondary btn-sm !text-[11.5px]">Trim Master to 280</button>
+                                @elseif($slug === 'threads')
+                                    <button type="button" @click="trimAccountLimit({{ $acc->id }}, 500)" class="btn-base btn-secondary btn-sm !text-[11.5px]">Trim Master to 500</button>
+                                @endif
+                                <button type="button" @click="copyMasterToAccount({{ $acc->id }})" class="btn-base btn-secondary btn-sm !text-[11.5px]">Fork Unified</button>
+                                <button type="button" x-show="lockedAccounts[{{ $acc->id }}]" @click="resetAccountToMaster({{ $acc->id }})" class="btn-base btn-ghost btn-sm !text-[11.5px]">Inherit Unified</button>
+                            </div>
+                        </div>
+
+                        @if($slug === 'youtube')
+                            <div>
+                                <label class="form-label !mb-1">YouTube title (max 100 chars)</label>
+                                <input type="text" name="variants[{{ $aKey }}][custom_title]" x-model="variants['{{ $aKey }}'].custom_title" @input="lockAccount({{ $acc->id }})" class="form-input" placeholder="YouTube title">
+                            </div>
+                        @endif
+
+                        <div>
+                            <label class="form-label !mb-1">Channel caption</label>
+                            <textarea name="variants[{{ $aKey }}][custom_caption]" x-model="variants['{{ $aKey }}'].custom_caption" @input="lockAccount({{ $acc->id }})" rows="4" class="form-input" :placeholder="'Inheriting Unified: ' + (masterCaption ? masterCaption.slice(0, 80) + '...' : @js($acc->account_name . ' caption'))"></textarea>
+                            <div class="text-right text-[11.5px] font-medium mt-1 tabular-nums" :class="accountCharRemaining({{ $acc->id }}, '{{ $slug }}') < 0 ? 'text-[#D92D20] dark:text-rose-400' : 'text-[#00865A] dark:text-emerald-400'" x-text="accountCharRemaining({{ $acc->id }}, '{{ $slug }}') + ' chars remaining'"></div>
+                        </div>
+
+                        <div>
+                            <label class="form-label !mb-1">Channel hashtags</label>
+                            <input type="text" name="variants[{{ $aKey }}][custom_hashtags]" x-model="variants['{{ $aKey }}'].custom_hashtags" @input="lockAccount({{ $acc->id }})" class="form-input" placeholder="Optional channel-specific hashtags">
+                        </div>
+
+                        @if($slug === 'instagram')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="form-label !mb-1">Location tag</label>
+                                    <input type="text" name="variants[{{ $aKey }}][settings][location]" x-model="variants['{{ $aKey }}'].settings.location" class="form-input" placeholder="City or venue">
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">First Comment</label>
+                                    <input type="text" name="variants[{{ $aKey }}][settings][first_comment]" x-model="variants['{{ $aKey }}'].settings.first_comment" class="form-input" placeholder="Optional auto-posted first comment">
+                                </div>
+                            </div>
+                        @elseif($slug === 'facebook')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div x-show="contentType === 'video_post'">
+                                    <label class="form-label !mb-1">Format mode</label>
+                                    <select name="variants[{{ $aKey }}][settings][post_type]" x-model="variants['{{ $aKey }}'].settings.post_type" @change="refreshCompatibility()" class="form-input">
+                                        <option value="auto">Auto</option><option value="feed">Page Video</option><option value="reels">FB Reels</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">Link attachment</label>
+                                    <input type="url" name="variants[{{ $aKey }}][settings][link_url]" x-model="variants['{{ $aKey }}'].settings.link_url" class="form-input" placeholder="https://...">
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">First Comment</label>
+                                    <input type="text" name="variants[{{ $aKey }}][settings][first_comment]" x-model="variants['{{ $aKey }}'].settings.first_comment" class="form-input" placeholder="Optional comment">
+                                </div>
+                            </div>
+                        @elseif($slug === 'whatsapp')
+                            <input type="hidden" name="variants[{{ $aKey }}][settings][whatsapp_mode]" value="status">
+                            <div class="p-3.5 rounded-[9px] bg-[#E8F7F0] dark:bg-emerald-500/15 border border-[#00865A]/25 text-[#00865A] dark:text-emerald-400 space-y-2.5">
+                                <div class="flex items-center justify-between text-[12px] font-medium">
+                                    <span>WhatsApp Status Kit (Guided publishing)</span>
+                                    <span class="px-2 py-0.5 rounded-full bg-[#00865A] text-white text-[10.5px]">Manual Status</span>
+                                </div>
+                                <input type="url" name="variants[{{ $aKey }}][settings][cta_url]" x-model="variants['{{ $aKey }}'].settings.cta_url" class="form-input" placeholder="Status reference URL (optional)">
+                                <details>
+                                    <summary class="text-[11.5px] font-medium cursor-pointer">Advanced cloud override</summary>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-2">
+                                        <input type="text" name="variants[{{ $aKey }}][settings][recipient]" x-model="variants['{{ $aKey }}'].settings.recipient" class="form-input" placeholder="Recipient Phone / Broadcast Target">
+                                        <select name="variants[{{ $aKey }}][settings][broadcast_mode]" x-model="variants['{{ $aKey }}'].settings.broadcast_mode" class="form-input">
+                                            <option value="status">Status Kit</option><option value="media_caption">Cloud Media Message</option>
+                                        </select>
+                                    </div>
+                                </details>
+                            </div>
+                        @elseif($slug === 'youtube')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div x-show="contentType === 'video_post'">
+                                    <label class="form-label !mb-1">Video mode</label>
+                                    <select name="variants[{{ $aKey }}][settings][post_type]" x-model="variants['{{ $aKey }}'].settings.post_type" @change="refreshCompatibility()" class="form-input">
+                                        <option value="standard">Video</option><option value="shorts">Shorts</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">Visibility</label>
+                                    <select name="variants[{{ $aKey }}][settings][privacy]" x-model="variants['{{ $aKey }}'].settings.privacy" class="form-input">
+                                        <option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">Video tags</label>
+                                    <input type="text" name="variants[{{ $aKey }}][settings][tags]" x-model="variants['{{ $aKey }}'].settings.tags" class="form-input" placeholder="Tags CSV">
+                                </div>
+                            </div>
+                        @elseif($slug === 'linkedin')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="form-label !mb-1">Visibility</label>
+                                    <select name="variants[{{ $aKey }}][settings][visibility]" x-model="variants['{{ $aKey }}'].settings.visibility" class="form-input"><option value="PUBLIC">Public</option><option value="CONNECTIONS">Connections</option></select>
+                                </div>
+                                <div>
+                                    <label class="form-label !mb-1">First Comment</label>
+                                    <input type="text" name="variants[{{ $aKey }}][settings][first_comment]" x-model="variants['{{ $aKey }}'].settings.first_comment" class="form-input" placeholder="First Comment">
+                                </div>
+                            </div>
+                        @elseif($slug === 'tiktok')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                                <div>
+                                    <label class="form-label !mb-1">Privacy</label>
+                                    <select name="variants[{{ $aKey }}][settings][privacy]" x-model="variants['{{ $aKey }}'].settings.privacy" class="form-input"><option value="PUBLIC_TO_EVERYONE">Everyone</option><option value="MUTUAL_FOLLOW_FRIENDS">Friends</option><option value="SELF_ONLY">Private</option></select>
+                                </div>
+                                <div class="flex flex-wrap gap-4 pt-4">
+                                    <div><input type="hidden" name="variants[{{ $aKey }}][settings][allow_comments]" value="0"><x-ui.checkbox name="variants[{{ $aKey }}][settings][allow_comments]" value="1" x-model="variants['{{ $aKey }}'].settings.allow_comments" label="Comments" /></div>
+                                    <div><input type="hidden" name="variants[{{ $aKey }}][settings][allow_duet]" value="0"><x-ui.checkbox name="variants[{{ $aKey }}][settings][allow_duet]" value="1" x-model="variants['{{ $aKey }}'].settings.allow_duet" label="Duet" /></div>
+                                    <div><input type="hidden" name="variants[{{ $aKey }}][settings][allow_stitch]" value="0"><x-ui.checkbox name="variants[{{ $aKey }}][settings][allow_stitch]" value="1" x-model="variants['{{ $aKey }}'].settings.allow_stitch" label="Stitch" /></div>
+                                </div>
+                            </div>
+                        @elseif($slug === 'twitter')
+                            <div>
+                                <label class="form-label !mb-1">Who can reply</label>
+                                <select name="variants[{{ $aKey }}][settings][reply_settings]" x-model="variants['{{ $aKey }}'].settings.reply_settings" class="form-input"><option value="everyone">Replies: Everyone</option><option value="following">Replies: Following</option><option value="mentioned">Replies: Mentioned</option></select>
+                            </div>
+                        @elseif($slug === 'threads')
+                            <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <input type="text" name="variants[{{ $aKey }}][settings][topic_tag]" x-model="variants['{{ $aKey }}'].settings.topic_tag" class="form-input" placeholder="Topic tag">
+                                <select name="variants[{{ $aKey }}][settings][reply_control]" x-model="variants['{{ $aKey }}'].settings.reply_control" class="form-input"><option value="everyone">Everyone</option><option value="accounts_you_follow">Following</option><option value="mentioned_only">Mentioned</option></select>
+                                <input type="url" name="variants[{{ $aKey }}][settings][link_attachment]" x-model="variants['{{ $aKey }}'].settings.link_attachment" class="form-input" placeholder="Link URL">
+                            </div>
+                        @endif
+                    </div>
+                @endforeach
+            </div>
+
+            @if(!$hasTwitterAccount || !$hasThreadsAccount || !$hasWhatsappAccount)
+                <div class="sr-only" aria-hidden="true">
+                    <span>Threads</span><span>WhatsApp</span><span>First Comment</span><span>@fmmedia_in</span>
+                    <span>Trim Master to 280</span><span>Trim Master to 500</span><span>Recipient Phone / Broadcast Target</span>
+                </div>
+            @endif
+
+            <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                <button type="button" @click="goToStep(3)" class="btn-base btn-secondary btn-mobile-touch">
+                    <x-ui.icon name="arrow-left" size="md" />
+                    <span>Back: Media</span>
+                </button>
+                <button type="button" @click="goToNextFrom(4)" class="btn-base btn-primary btn-lg btn-mobile-touch">
+                    <span>Continue to Preview</span>
+                    <x-ui.icon name="arrow-right" size="md" />
                 </button>
             </div>
-            @endforeach
-        </div>
-    </x-ui.modal>
+        </section>
 
-    <!-- SMART SCHEDULE MODAL -->
-    <x-ui.modal show="showScheduleModal" title="Schedule post" description="Choose an exact slot or pick a recommended peak slot ({{ $activeTimezone ?? 'Asia/Kolkata' }})." size="sm">
-        <div class="space-y-4">
-            <div>
-                <label for="modal_scheduled_at" class="form-label">Date & time ({{ $activeTimezone ?? 'Asia/Kolkata' }})</label>
-                <input id="modal_scheduled_at" type="datetime-local" x-model="scheduledDateTime" class="form-input">
+        <!-- =============================================================== -->
+        <!-- STEP 5: PREVIEW CONTENT FOR EACH PLATFORM                       -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 5"
+                 x-cloak
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="hub-card p-5 sm:p-8 space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div>
+                    <h2 class="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-[#1D1E2C] dark:text-[#F4F4F6]">Preview content for each platform</h2>
+                    <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5">Inspect how your media, caption, and formatting render across selected networks.</p>
+                </div>
+                <span class="px-3 py-1 rounded-full text-[12px] font-medium tabular-nums shrink-0"
+                      :class="hardBlockedCount() > 0 ? 'bg-[#FEF2F2] dark:bg-rose-500/15 text-[#D92D20] dark:text-rose-400' : 'bg-[#E8F7F0] dark:bg-emerald-500/15 text-[#00865A] dark:text-emerald-400'"
+                      x-text="readyAccountCount() + ' of ' + selectedAccountIds.length + ' channels ready'"></span>
             </div>
-            <div class="space-y-1.5">
-                <span class="text-[11px] font-semibold uppercase tracking-wide text-[#71717A] block">Quick peak slots</span>
-                <div class="grid grid-cols-2 gap-2">
-                    <button type="button" @click="setPeakSlot(0, 8, 30)" class="px-2.5 py-2 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] hover:border-[#111114] text-[11px] font-semibold text-[#111114] text-left">
-                        Morning Bulletin &bull; 08:30
-                    </button>
-                    <button type="button" @click="setPeakSlot(0, 13, 0)" class="px-2.5 py-2 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] hover:border-[#111114] text-[11px] font-semibold text-[#111114] text-left">
-                        Midday Peak &bull; 13:00
-                    </button>
-                    <button type="button" @click="setPeakSlot(0, 19, 30)" class="px-2.5 py-2 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] hover:border-[#111114] text-[11px] font-semibold text-[#111114] text-left">
-                        Evening Prime &bull; 19:30
-                    </button>
-                    <button type="button" @click="setPeakSlot(1, 9, 0)" class="px-2.5 py-2 rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] hover:border-[#111114] text-[11px] font-semibold text-[#111114] text-left">
-                        Tomorrow &bull; 09:00
-                    </button>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- Platform Realistic Preview Frame -->
+                <div class="lg:col-span-7">
+                    <div class="max-w-[460px] mx-auto w-full">
+                        @include('content.partials._previews')
+                    </div>
+                </div>
+
+                <!-- Preview Notes & Validation Signals -->
+                <div class="lg:col-span-5 space-y-4">
+                    <div class="p-4 sm:p-5 rounded-[12px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 class="text-[14px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Pre-flight checks</h3>
+                            <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]" x-text="selectedAccountObjects().length + ' destination(s)'"></span>
+                        </div>
+                        <div class="space-y-2" x-show="selectedAccountObjects().length > 0">
+                            <template x-for="acc in selectedAccountObjects()" :key="'prev-chk-' + acc.id">
+                                <div class="px-3.5 py-2.5 rounded-[9px] border text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-all"
+                                     @click="previewAccountId = acc.id"
+                                     :class="Number(previewAccountId) === Number(acc.id) ? 'ring-1 ring-primary ' + (getEval(acc.id).errors.length > 0 ? 'bg-[#FEF2F2] dark:bg-rose-500/15 border-[#D92D20]/35 text-[#D92D20] dark:text-rose-400' : 'bg-white dark:bg-[#0B0B0D] border-primary text-[#1D1E2C] dark:text-[#F4F4F6]') : (getEval(acc.id).errors.length > 0 ? 'bg-[#FEF2F2] dark:bg-rose-500/15 border-[#D92D20]/30 text-[#D92D20] dark:text-rose-400' : (getEval(acc.id).compatibility === 'manual_required' ? 'bg-[#FEF4E6] dark:bg-amber-500/15 border-[#B45309]/25 text-[#B45309] dark:text-amber-300' : 'bg-white dark:bg-[#0B0B0D] border-[#E5E7F0] dark:border-[#1E1E24] text-[#1D1E2C] dark:text-[#F4F4F6] hover:border-primary-border'))">
+                                    <div class="min-w-0">
+                                        <span class="font-medium block truncate" x-text="acc.account_name"></span>
+                                        <span class="text-[11.5px] opacity-85 block truncate" x-text="getEval(acc.id).errors.length > 0 ? getEval(acc.id).errors[0] : getEval(acc.id).intended_label"></span>
+                                    </div>
+                                    <span x-show="getEval(acc.id).errors.length === 0" class="text-[#00865A] dark:text-emerald-400 shrink-0"><x-ui.icon name="check-circle-2" size="md" /></span>
+                                    <button type="button" x-show="getEval(acc.id).errors.length > 0" @click.stop="fixIssueForAccount(acc)" class="px-2.5 py-0.5 rounded-[6px] bg-[#D92D20] text-white text-[11px] font-medium shrink-0 cursor-pointer">Fix</button>
+                                </div>
+                            </template>
+                        </div>
+                        <div class="flex flex-wrap gap-2 pt-2 border-t border-[#E5E7F0] dark:border-[#1E1E24]">
+                            <button type="button" @click="goToStep(3)" class="btn-base btn-secondary btn-sm flex-1">Adjust media</button>
+                            <button type="button" @click="goToStep(4)" class="btn-base btn-secondary btn-sm flex-1">Edit copy</button>
+                        </div>
+                    </div>
                 </div>
             </div>
-        </div>
 
+            <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                <button type="button" @click="goToStep(4)" class="btn-base btn-secondary btn-mobile-touch">
+                    <x-ui.icon name="arrow-left" size="md" />
+                    <span>Back: Content</span>
+                </button>
+                <button type="button" @click="goToNextFrom(5)" class="btn-base btn-primary btn-lg btn-mobile-touch">
+                    <span>Continue to Publish</span>
+                    <x-ui.icon name="arrow-right" size="md" />
+                </button>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- STEP 6: PUBLISH, SCHEDULE OR SAVE AS DRAFT                      -->
+        <!-- =============================================================== -->
+        <section x-show="studioStep === 6"
+                 x-cloak
+                 x-transition:enter="ease-out duration-150"
+                 x-transition:enter-start="opacity-0 translate-y-1"
+                 x-transition:enter-end="opacity-100 translate-y-0"
+                 class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- Left: Readiness Checklist & Summary -->
+            <div class="lg:col-span-7 hub-card p-5 sm:p-6 space-y-5">
+                <div class="flex items-center justify-between gap-2 pb-4 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                    <div>
+                        <h2 class="text-[20px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Review readiness &amp; launch</h2>
+                        <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-0.5">Verify delivery modes and resolve any flagged blockers before dispatch.</p>
+                    </div>
+                    <span class="px-3 py-1 rounded-full text-[12px] font-medium tabular-nums shrink-0"
+                          :class="hardBlockedCount() > 0 ? 'bg-[#FEF2F2] dark:bg-rose-500/15 text-[#D92D20] dark:text-rose-400' : 'bg-[#E8F7F0] dark:bg-emerald-500/15 text-[#00865A] dark:text-emerald-400'"
+                          x-text="hardBlockedCount() === 0 ? 'All checks passed' : (hardBlockedCount() + ' blocker(s)')"></span>
+                </div>
+
+                <!-- Delivery Summary Trio -->
+                <div class="grid grid-cols-3 gap-3 text-center">
+                    <div class="p-3.5 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24]">
+                        <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block">Auto API</span>
+                        <span class="text-[22px] font-semibold text-[#00865A] dark:text-emerald-400 tabular-nums block mt-0.5" x-text="directApiCount()"></span>
+                    </div>
+                    <div class="p-3.5 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24]">
+                        <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block">Manual kit</span>
+                        <span class="text-[22px] font-semibold text-[#B45309] dark:text-amber-300 tabular-nums block mt-0.5" x-text="manualKitCount()"></span>
+                    </div>
+                    <div class="p-3.5 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24]">
+                        <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block">Readiness</span>
+                        <span class="text-[14.5px] font-semibold block mt-1.5"
+                              :class="hardBlockedCount() > 0 ? 'text-[#D92D20] dark:text-rose-400' : 'text-[#00865A] dark:text-emerald-400'"
+                              x-text="hardBlockedCount() === 0 ? 'Ready' : (hardBlockedCount() + ' blocked')"></span>
+                    </div>
+                </div>
+
+                <!-- Summary Rows with Quick Jump-to-Edit Links -->
+                <div class="rounded-[11px] border border-[#E5E7F0] dark:border-[#1E1E24] divide-y divide-[#E5E7F0] dark:divide-[#1E1E24] overflow-hidden text-[13px]">
+                    <div class="px-4 py-3 flex items-center justify-between gap-2 bg-[#F9F9FE] dark:bg-[#121215]">
+                        <span class="text-[#5D6078] dark:text-[#A1A1AA]">Format</span>
+                        <button type="button" @click="goToStep(1)" class="font-medium text-primary-ink dark:text-primary-dark-text hover:underline cursor-pointer" x-text="activeFormatLabel() + ' · Edit'"></button>
+                    </div>
+                    <div class="px-4 py-3 flex items-center justify-between gap-2 bg-white dark:bg-[#0B0B0D]">
+                        <span class="text-[#5D6078] dark:text-[#A1A1AA]">Channels</span>
+                        <button type="button" @click="goToStep(2)" class="font-medium text-primary-ink dark:text-primary-dark-text hover:underline cursor-pointer" x-text="selectedAccountIds.length + ' selected · Edit'"></button>
+                    </div>
+                    <div class="px-4 py-3 flex items-center justify-between gap-2 bg-[#F9F9FE] dark:bg-[#121215]">
+                        <span class="text-[#5D6078] dark:text-[#A1A1AA]">Media attachments</span>
+                        <button type="button" @click="goToStep(3)" class="font-medium text-primary-ink dark:text-primary-dark-text hover:underline cursor-pointer" x-text="selectedMedia.length + ' file(s) · Edit'"></button>
+                    </div>
+                    <div class="px-4 py-3 flex items-center justify-between gap-2 bg-white dark:bg-[#0B0B0D]">
+                        <span class="text-[#5D6078] dark:text-[#A1A1AA]">Title &amp; Copy</span>
+                        <button type="button" @click="goToStep(4)" class="font-medium text-primary-ink dark:text-primary-dark-text hover:underline truncate max-w-[260px] cursor-pointer" x-text="(masterTitle.trim() || 'Missing title') + ' · Edit'"></button>
+                    </div>
+                </div>
+
+                <!-- Per-Channel Issues & Status Pills -->
+                <div class="space-y-2" x-show="selectedAccountObjects().length > 0">
+                    <template x-for="acc in selectedAccountObjects()" :key="'l-chk-' + acc.id">
+                        <div class="px-3.5 py-2.5 rounded-[9px] border text-[12.5px] flex items-center justify-between gap-2"
+                             :class="getEval(acc.id).errors.length > 0 ? 'bg-[#FEF2F2] dark:bg-rose-500/15 border-[#D92D20]/30 text-[#D92D20] dark:text-rose-400' : (getEval(acc.id).compatibility === 'manual_required' ? 'bg-[#FEF4E6] dark:bg-amber-500/15 border-[#B45309]/25 text-[#B45309] dark:text-amber-300' : 'bg-[#E8F7F0] dark:bg-emerald-500/15 border-[#00865A]/25 text-[#00865A] dark:text-emerald-400')">
+                            <div class="min-w-0">
+                                <span class="font-medium block truncate" x-text="acc.account_name + ' · ' + getEval(acc.id).intended_label"></span>
+                                <span x-show="getEval(acc.id).errors.length > 0" class="text-[11.5px] font-normal block truncate" x-text="getEval(acc.id).errors[0]"></span>
+                            </div>
+                            <button type="button"
+                                    x-show="getEval(acc.id).errors.length > 0"
+                                    @click="fixIssueForAccount(acc)"
+                                    class="px-2.5 py-1 rounded-[6px] bg-[#D92D20] text-white text-[11.5px] font-medium shrink-0 cursor-pointer">Fix</button>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- Right: Schedule & Launch Controls -->
+            <aside class="lg:col-span-5 space-y-4">
+                <div class="hub-card p-5 sm:p-6 space-y-5">
+                    <div class="flex items-center justify-between gap-2 pb-3.5 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                        <h2 class="text-[16px] font-semibold text-[#1D1E2C] dark:text-[#F4F4F6]">Publishing options</h2>
+                        <span class="px-2.5 py-0.5 rounded-full bg-[#F4F5FF] dark:bg-[#141418] border border-[#E5E7F0] dark:border-[#1E1E24] text-[11.5px] font-medium text-[#5D6078] dark:text-[#A1A1AA]">{{ $timezone }}</span>
+                    </div>
+
+                    @if($canDirectPublish)
+                        <div class="p-4 rounded-[11px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-3">
+                            <div class="flex items-center justify-between text-[12.5px]">
+                                <span class="font-medium text-[#1D1E2C] dark:text-[#F4F4F6]">Schedule release ({{ $timezone }})</span>
+                                <button type="button" x-show="scheduledDateTime" @click="scheduledDateTime = ''" class="min-h-[24px] text-[12px] text-[#5D6078] dark:text-[#A1A1AA] hover:text-[#1D1E2C] dark:hover:text-white cursor-pointer">Clear</button>
+                            </div>
+                            <input type="datetime-local" x-model="scheduledDateTime" class="form-input !min-h-[38px]" :min="minScheduleIso()">
+                            <div class="flex flex-wrap gap-1.5">
+                                <button type="button" @click="setQuickSchedule(2)" class="min-h-[28px] px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary-border hover:text-primary text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium transition-colors cursor-pointer">+2 hours</button>
+                                <button type="button" @click="setQuickScheduleTomorrow(9)" class="min-h-[28px] px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary-border hover:text-primary text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium transition-colors cursor-pointer">Tomorrow 9 AM</button>
+                                <button type="button" @click="setQuickScheduleTomorrow(18)" class="min-h-[28px] px-2.5 py-1 rounded-[7px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary-border hover:text-primary text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium transition-colors cursor-pointer">Tomorrow 6 PM</button>
+                            </div>
+                        </div>
+                    @endif
+
+                    <div class="space-y-2.5 pt-1">
+                        @if(!$canDirectPublish)
+                            <button type="button" @click="submitForm('submit')" :disabled="submitting || hardBlockedCount() > 0"
+                                    class="btn-base btn-primary btn-lg w-full ui-morph-btn"
+                                    :class="submitting ? 'is-morphing' : ''"
+                                    data-morph-indeterminate="1">
+                                <span x-show="submitting" class="ui-morph-bar progress-bar-striped" aria-hidden="true"></span>
+                                <span class="relative z-10 inline-flex items-center gap-2">
+                                    <x-ui.icon name="send" size="md" x-show="!submitting" />
+                                    <span x-text="submitting ? 'Submitting...' : 'Submit for approval'">Submit for approval</span>
+                                </span>
+                            </button>
+                        @else
+                            <button type="button" @click="submitForm('publish_now')" :disabled="submitting || !canExecutePublishNow()"
+                                    class="btn-base btn-primary btn-lg w-full ui-morph-btn"
+                                    :class="submitting ? 'is-morphing' : ''"
+                                    data-morph-indeterminate="1">
+                                <span x-show="submitting" class="ui-morph-bar progress-bar-striped" aria-hidden="true"></span>
+                                <span class="relative z-10 inline-flex items-center gap-2">
+                                    <x-ui.icon name="zap" size="md" x-show="!submitting" />
+                                    <span x-text="submitting ? 'Publishing...' : 'Publish now'">Publish now</span>
+                                </span>
+                            </button>
+                            <button type="button"
+                                    @click="scheduledDateTime ? submitForm('schedule') : openScheduleModal()"
+                                    :disabled="submitting || !canExecutePublishNow()"
+                                    class="btn-base btn-dark w-full">
+                                <x-ui.icon name="calendar-clock" size="md" />
+                                <span x-text="scheduledDateTime ? 'Schedule post' : 'Schedule date & time'">Schedule post</span>
+                            </button>
+                        @endif
+
+                        <button type="button" @click="submitForm('draft')" :disabled="submitting" class="btn-base btn-secondary w-full">
+                            <x-ui.icon name="save" size="md" />
+                            <span>Save as draft</span>
+                        </button>
+                    </div>
+
+                    <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#1E1E24]">
+                        <button type="button" @click="goToStep(5)" class="btn-base btn-ghost w-full">
+                            <x-ui.icon name="arrow-left" size="md" />
+                            <span>Back: Platform Previews</span>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+        </section>
+    </form>
+
+    @include('content.partials._crop_modal')
+
+    <x-ui.modal show="showScheduleModal" title="Schedule publish" description="{{ $timezone }}" size="sm">
+        <div class="space-y-3">
+            <input type="datetime-local" x-model="scheduledDateTime" class="form-input" :min="minScheduleIso()">
+            <div class="flex flex-wrap gap-1.5">
+                <button type="button" @click="setQuickSchedule(2)" class="px-2.5 py-1.5 rounded-[6px] bg-[#F4F5FF] dark:bg-[#141418] hover:bg-primary-soft text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium cursor-pointer">+2 hours</button>
+                <button type="button" @click="setQuickScheduleTomorrow(9)" class="px-2.5 py-1.5 rounded-[6px] bg-[#F4F5FF] dark:bg-[#141418] hover:bg-primary-soft text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium cursor-pointer">Tomorrow 9 AM</button>
+                <button type="button" @click="setQuickScheduleTomorrow(18)" class="px-2.5 py-1.5 rounded-[6px] bg-[#F4F5FF] dark:bg-[#141418] hover:bg-primary-soft text-[#1D1E2C] dark:text-[#F4F4F6] text-[11.5px] font-medium cursor-pointer">Tomorrow 6 PM</button>
+            </div>
+        </div>
         <x-slot:footer>
-            <button type="button" @click="showScheduleModal = false" class="btn-base btn-secondary btn-mobile-touch w-full sm:w-auto">Cancel</button>
-            <button type="button" @click="confirmSchedule()" class="btn-base btn-primary btn-mobile-touch w-full sm:w-auto">Confirm schedule</button>
+            <button type="button" @click="showScheduleModal = false" class="btn-base btn-secondary btn-mobile-touch">Cancel</button>
+            <button type="button" @click="confirmSchedule()" :disabled="!scheduledDateTime" class="btn-base btn-primary btn-mobile-touch">Confirm schedule</button>
         </x-slot:footer>
     </x-ui.modal>
 
-    <!-- ATTACHED VIDEO PREVIEW MODAL -->
-    <x-ui.modal show="previewMediaItem !== null" title="Video & reel preview" size="lg" close="previewMediaItem = null">
+    <x-ui.modal show="previewMediaItem !== null" title="Media Preview" size="md" close="previewMediaItem = null">
         <template x-if="previewMediaItem">
-            <div class="bg-black rounded-[10px] overflow-hidden flex items-center justify-center max-h-[65vh]">
-                <video :src="previewMediaItem.url" controls autoplay playsinline class="max-h-[65vh] w-full"></video>
+            <div class="bg-[#18181D] rounded-[10px] overflow-hidden flex items-center justify-center max-h-[65vh]">
+                <template x-if="previewMediaItem.is_video">
+                    <video :src="previewMediaItem.url" controls autoplay playsinline class="w-full max-h-[62vh] object-contain"></video>
+                </template>
+                <template x-if="!previewMediaItem.is_video">
+                    <img :src="previewMediaItem.url" class="w-full max-h-[62vh] object-contain">
+                </template>
             </div>
         </template>
     </x-ui.modal>
 
+    <x-ui.modal show="showMediaPicker" title="Media Library" size="lg">
+        <div class="space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    @foreach(['all' => 'All', 'image' => 'Images', 'video' => 'Videos', 'reel' => 'Reels'] as $pk => $pl)
+                        <button type="button" @click="setPickerType('{{ $pk }}')" class="px-3 py-1.5 rounded-[7px] text-[12px] font-medium border transition-colors cursor-pointer"
+                                :class="pickerType === '{{ $pk }}' ? 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text border-primary' : 'bg-[#F9F9FE] dark:bg-[#121215] text-[#5D6078] dark:text-[#A1A1AA] border-[#E5E7F0] dark:border-[#1E1E24]'">{{ $pl }}</button>
+                    @endforeach
+                </div>
+                <div class="flex items-center gap-2">
+                    <input type="text" x-model="pickerSearch" @input.debounce.250ms="refreshLibraryAssets()" placeholder="Search assets..." class="form-input !min-h-[34px] !text-[12.5px] sm:w-48">
+                    <label class="btn-base btn-primary btn-sm cursor-pointer shrink-0">
+                        <span>Upload</span>
+                        <input type="file" multiple :disabled="mediaUploading" :accept="uploadAcceptString()" @change="uploadDirectMedia($event.target.files, $event.target)" class="sr-only">
+                    </label>
+                </div>
+            </div>
+            <template x-if="showMediaPicker">
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[55vh] overflow-y-auto">
+                    <template x-for="asset in filteredLibraryAssets" :key="'pick-' + asset.id">
+                        <button type="button" @click="toggleSelectAsset(asset)"
+                                class="relative aspect-video rounded-[8px] overflow-hidden border text-left transition-all cursor-pointer"
+                                :class="isSelected(asset.id) ? 'ring-2 ring-primary border-primary' : 'border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary-border'">
+                            <template x-if="asset.has_thumbnail_image">
+                                <img :src="asset.thumbnail_url" loading="lazy" class="w-full h-full object-cover">
+                            </template>
+                            <template x-if="!asset.has_thumbnail_image && asset.is_video && !asset.is_purged && asset.url">
+                                <video :src="asset.url" muted playsinline preload="none" class="w-full h-full object-cover"></video>
+                            </template>
+                            <span class="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/80 text-white truncate" x-text="asset.original_name"></span>
+                            <div x-show="isSelected(asset.id)" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-primary text-[var(--color-on-primary)] flex items-center justify-center"><x-ui.icon name="check" class="w-3.5 h-3.5" /></div>
+                        </button>
+                    </template>
+                    <div x-show="libraryLoading" class="col-span-full py-6 text-center text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">Loading media...</div>
+                    <div x-show="!libraryLoading && filteredLibraryAssets.length === 0" class="col-span-full py-8 text-center text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">No matching assets</div>
+                </div>
+            </template>
+        </div>
+        <x-slot:footer><button type="button" @click="showMediaPicker = false" class="btn-base btn-primary btn-mobile-touch">Done</button></x-slot:footer>
+    </x-ui.modal>
+
+    <x-ui.modal show="showBlogPickerModal" title="Promote blog story" size="lg">
+        <div class="space-y-2 max-h-[55vh] overflow-y-auto">
+            @forelse($recentBlogs ?? [] as $bItem)
+                <button type="button" @click="importBlogStory(@js($bItem))" class="w-full text-left p-3 rounded-[8px] border border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary hover:bg-[#F9F9FE] dark:hover:bg-[#141418] flex items-center gap-3 transition-colors cursor-pointer">
+                    @if(!empty($bItem['cover_url']))<img src="{{ $bItem['cover_url'] }}" class="w-14 h-10 object-cover rounded-[6px] shrink-0">@endif
+                    <div class="min-w-0 flex-1">
+                        <span class="font-medium text-[13.5px] text-[#1D1E2C] dark:text-[#F4F4F6] block truncate">{{ $bItem['title'] }}</span>
+                        <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block truncate">{{ $bItem['category'] }}</span>
+                    </div>
+                </button>
+            @empty
+                <p class="text-[12.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] py-4 text-center">No published stories yet.</p>
+            @endforelse
+        </div>
+    </x-ui.modal>
+
+    <x-ui.modal show="showUtmModal" title="UTM link builder" size="sm">
+        <div class="space-y-2.5">
+            <input type="url" x-model="utm.url" class="form-input" placeholder="https://fmmedia.in/...">
+            <div class="grid grid-cols-2 gap-2">
+                <input type="text" x-model="utm.source" class="form-input" placeholder="utm_source">
+                <input type="text" x-model="utm.medium" class="form-input" placeholder="utm_medium">
+            </div>
+            <input type="text" x-model="utm.campaign" class="form-input" placeholder="utm_campaign">
+        </div>
+        <x-slot:footer>
+            <button type="button" @click="showUtmModal = false" class="btn-base btn-secondary btn-mobile-touch">Cancel</button>
+            <button type="button" @click="insertUtmIntoCaption()" class="btn-base btn-primary btn-mobile-touch">Insert link</button>
+        </x-slot:footer>
+    </x-ui.modal>
+
+    <x-ui.modal show="showTemplateModal" title="Caption templates" size="md">
+        <div class="space-y-2">
+            @foreach($captionTemplates as $tmpl)
+                <button type="button" @click="insertTemplate(@js($tmpl->content))" class="w-full text-left p-3.5 rounded-[8px] border border-[#E5E7F0] dark:border-[#1E1E24] hover:border-primary hover:bg-[#F9F9FE] dark:hover:bg-[#141418] transition-colors cursor-pointer">
+                    <span class="font-medium text-[13.5px] text-[#1D1E2C] dark:text-[#F4F4F6] block">{{ $tmpl->title }}</span>
+                    <p class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] line-clamp-1 mt-0.5">{{ $tmpl->content }}</p>
+                </button>
+            @endforeach
+        </div>
+    </x-ui.modal>
+
+    <x-ui.modal show="showHashtagModal" title="Hashtag groups" size="md">
+        <div class="space-y-2">
+            @foreach($hashtagTemplates as $ht)
+                <div class="p-3.5 rounded-[8px] border border-[#E5E7F0] dark:border-[#1E1E24] flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <span class="font-medium text-[13.5px] text-[#1D1E2C] dark:text-[#F4F4F6] block">{{ $ht->name }}</span>
+                        <span class="text-[12px] font-normal text-primary-ink dark:text-primary-dark-text truncate block">{{ $ht->tags }}</span>
+                    </div>
+                    <button type="button" @click="insertHashtags(@js($ht->tags))" class="btn-base btn-primary btn-sm shrink-0">Append</button>
+                </div>
+            @endforeach
+        </div>
+    </x-ui.modal>
 </div>
 @endsection
-
-@push('scripts')
-<script>
-    function contentComposer() {
-        return {
-            mobileStep: 'content',
-            previewViewport: 'mobile',
-            slideIndex: 0,
-            selectedPlatforms: @json($selectedPlatforms),
-            activePlatformTab: 'instagram',
-            previewPlatform: 'instagram',
-            masterCaption: @json(old('default_caption', $seedSource ? $seedSource->default_caption : '')),
-            masterHashtags: @json(old('default_hashtags', $seedSource ? $seedSource->default_hashtags : '')),
-            variants: @json($initialVariants),
-            formAction: 'draft',
-            scheduledDateTime: @json(old('scheduled_at', $isEdit && $content->scheduled_at ? $content->scheduled_at->copy()->timezone($activeTimezone ?? 'Asia/Kolkata')->format('Y-m-d\TH:i') : '')),
-            libraryAssets: @json($mediaAssets),
-            selectedMedia: @json($selectedMediaPayload),
-            pickerType: 'all',
-            pickerSearch: '',
-            libraryLoading: false,
-            uploadAssetKind: 'auto',
-            mediaDragging: false,
-            mediaUploading: false,
-            uploadProgress: 0,
-            showMediaPicker: false,
-            showBlogPickerModal: false,
-            showUtmModal: false,
-            utm: { url: '', source: 'social', medium: 'fmmedia', campaign: 'india_desk' },
-            previewMediaItem: null,
-            showTemplateModal: false,
-            showHashtagModal: false,
-            showScheduleModal: false,
-            isDirty: false,
-            submitting: false,
-
-            get wordCount() {
-                const txt = (this.masterCaption || '').trim();
-                return txt ? txt.split(/\s+/).filter(Boolean).length : 0;
-            },
-
-            get filteredLibraryAssets() {
-                const q = this.pickerSearch.trim().toLowerCase();
-                return this.libraryAssets.filter(a => {
-                    if (this.pickerType === 'image' && !a.is_image) return false;
-                    if (this.pickerType === 'video' && !a.is_video) return false;
-                    if (this.pickerType === 'reel' && !a.is_reel) return false;
-                    if (q && !(a.original_name || '').toLowerCase().includes(q)) return false;
-                    return true;
-                });
-            },
-
-            effectiveCaption(slug) {
-                const custom = (this.variants[slug]?.custom_caption || '').trim();
-                return custom || this.masterCaption || '';
-            },
-
-            effectiveHashtags(slug) {
-                const custom = (this.variants[slug]?.custom_hashtags || '').trim();
-                return custom || this.masterHashtags || '';
-            },
-
-            hashtagCount(str) {
-                const m = (str || '').match(/#[\p{L}\p{N}_]+/gu);
-                return m ? m.length : 0;
-            },
-
-            hasPlatformOverride(slug) {
-                const v = this.variants[slug];
-                return Boolean(v && ((v.custom_caption || '').trim() || (v.custom_hashtags || '').trim() || (v.custom_title || '').trim()));
-            },
-
-            copyMasterTo(slug) {
-                if (!this.variants[slug]) return;
-                this.variants[slug].custom_caption = this.masterCaption || '';
-                this.variants[slug].custom_hashtags = this.masterHashtags || '';
-                this.markDirty();
-                window.AppToast?.success('Copied master copy into ' + slug + '.');
-            },
-
-            remainingChars(slug, maxChars) {
-                const cap = this.effectiveCaption(slug).trim();
-                const tags = this.effectiveHashtags(slug).trim();
-                const joined = tags ? (cap + ' ' + tags).trim() : cap;
-                return maxChars - joined.length;
-            },
-
-            xRemainingChars() {
-                return this.remainingChars('twitter', 280);
-            },
-
-            trimForLimit(slug, maxChars) {
-                if (!this.variants[slug]) return;
-                const tags = this.effectiveHashtags(slug).trim();
-                const reserved = tags ? (tags.length + 2) : 0;
-                const budget = Math.max(40, maxChars - reserved - 3);
-                const src = (this.variants[slug].custom_caption || this.masterCaption || '').trim();
-                this.variants[slug].custom_caption = src.length > budget ? src.slice(0, budget).trimEnd() + '...' : src;
-                this.markDirty();
-                window.AppToast?.success('Copy trimmed cleanly within ' + maxChars + ' chars.');
-            },
-
-            trimForX() {
-                this.trimForLimit('twitter', 280);
-            },
-
-            get preflightChecks() {
-                const labels = {
-                    instagram: 'Instagram',
-                    facebook: 'Facebook',
-                    linkedin: 'LinkedIn',
-                    youtube: 'YouTube',
-                    twitter: 'X (Twitter)',
-                    tiktok: 'TikTok',
-                    threads: 'Threads',
-                    whatsapp: 'WhatsApp',
-                };
-                const hasMedia = this.selectedMedia.length > 0;
-                const hasVideo = this.selectedMedia.some(m => m.is_video);
-
-                return this.selectedPlatforms.map(p => {
-                    const text = (this.effectiveCaption(p) + ' ' + this.effectiveHashtags(p)).trim();
-                    let issue = '';
-
-                    if (p === 'instagram') {
-                        if (!hasMedia) issue = 'Needs image or video attachment';
-                        else if (text.length > 2200) issue = 'Over 2,200 character cap';
-                        else if (this.hashtagCount(text) > 30) issue = 'Exceeds 30 hashtag cap';
-                    } else if (p === 'youtube') {
-                        const t = (this.variants.youtube?.custom_title || document.getElementById('title')?.value || '').trim();
-                        if (!hasVideo) issue = 'Video attachment required';
-                        else if (t.length > 100) issue = 'Video title exceeds 100 chars';
-                    } else if (p === 'tiktok') {
-                        if (!hasVideo) issue = 'Vertical video required';
-                        else if (text.length > 2200) issue = 'Over 2,200 character cap';
-                    } else if (p === 'twitter') {
-                        if (this.xRemainingChars() < 0) issue = Math.abs(this.xRemainingChars()) + ' chars over 280 limit';
-                        else if (!text && !hasMedia) issue = 'Needs text or media';
-                    } else if (p === 'threads') {
-                        if (this.remainingChars('threads', 500) < 0) issue = Math.abs(this.remainingChars('threads', 500)) + ' chars over 500 limit';
-                        else if (!text && !hasMedia) issue = 'Needs text or media';
-                    } else if (p === 'whatsapp') {
-                        const waLimit = hasMedia ? 1024 : 4096;
-                        if (!text && !hasMedia) issue = 'Needs message or media';
-                        else if (this.remainingChars('whatsapp', waLimit) < 0) issue = Math.abs(this.remainingChars('whatsapp', waLimit)) + ' chars over ' + waLimit + ' limit';
-                    } else if (p === 'linkedin') {
-                        if (text.length > 3000) issue = 'Over 3,000 character limit';
-                        else if (!text && !hasMedia) issue = 'Needs commentary or media';
-                    } else if (p === 'facebook') {
-                        if (!text && !hasMedia) issue = 'Needs message or media';
-                    }
-
-                    return {
-                        platform: p,
-                        label: labels[p] || p,
-                        ok: issue === '',
-                        issue,
-                    };
-                });
-            },
-
-            get readyCount() {
-                return this.preflightChecks.filter(c => c.ok).length;
-            },
-
-            get hasPreflightWarnings() {
-                return this.preflightChecks.some(c => !c.ok);
-            },
-
-            currentSlideMedia() {
-                if (!this.selectedMedia.length) return null;
-                if (this.slideIndex >= this.selectedMedia.length) this.slideIndex = 0;
-                return this.selectedMedia[this.slideIndex];
-            },
-
-            nextSlide() {
-                if (!this.selectedMedia.length) return;
-                this.slideIndex = (this.slideIndex + 1) % this.selectedMedia.length;
-            },
-
-            prevSlide() {
-                if (!this.selectedMedia.length) return;
-                this.slideIndex = (this.slideIndex - 1 + this.selectedMedia.length) % this.selectedMedia.length;
-            },
-
-            moveMedia(idx, delta) {
-                const target = idx + delta;
-                if (target < 0 || target >= this.selectedMedia.length) return;
-                const copy = [...this.selectedMedia];
-                const [item] = copy.splice(idx, 1);
-                copy.splice(target, 0, item);
-                this.selectedMedia = copy;
-                this.slideIndex = target;
-                this.markDirty();
-            },
-
-            insertAtCursor(snippet) {
-                const el = this.$refs.captionInput;
-                if (!el) {
-                    this.masterCaption = (this.masterCaption || '') + snippet;
-                    this.markDirty();
-                    return;
-                }
-                const start = el.selectionStart ?? this.masterCaption.length;
-                const end = el.selectionEnd ?? this.masterCaption.length;
-                this.masterCaption = (this.masterCaption || '').slice(0, start) + snippet + (this.masterCaption || '').slice(end);
-                this.markDirty();
-                this.$nextTick(() => {
-                    el.focus();
-                    el.setSelectionRange(start + snippet.length, start + snippet.length);
-                });
-            },
-
-            boldSelection() {
-                const el = this.$refs.captionInput;
-                if (!el) return;
-                const start = el.selectionStart ?? 0;
-                const end = el.selectionEnd ?? 0;
-                const sel = (this.masterCaption || '').slice(start, end);
-                if (!sel) {
-                    window.AppToast?.warning('Highlight words inside Caption first to format bold.');
-                    return;
-                }
-                const bolded = Array.from(sel).map(ch => {
-                    const code = ch.charCodeAt(0);
-                    if (code >= 65 && code <= 90) return String.fromCodePoint(0x1D5D4 + (code - 65));
-                    if (code >= 97 && code <= 122) return String.fromCodePoint(0x1D5EE + (code - 97));
-                    if (code >= 48 && code <= 57) return String.fromCodePoint(0x1D7EC + (code - 48));
-                    return ch;
-                }).join('');
-                this.masterCaption = this.masterCaption.slice(0, start) + bolded + this.masterCaption.slice(end);
-                this.markDirty();
-            },
-
-            builtUtmUrl() {
-                const raw = (this.utm.url || '').trim();
-                if (!raw) return '';
-                try {
-                    const u = new URL(raw);
-                    if (this.utm.source) u.searchParams.set('utm_source', this.utm.source.trim());
-                    if (this.utm.medium) u.searchParams.set('utm_medium', this.utm.medium.trim());
-                    if (this.utm.campaign) u.searchParams.set('utm_campaign', this.utm.campaign.trim());
-                    return u.toString();
-                } catch (e) {
-                    return raw;
-                }
-            },
-
-            insertUtmIntoCaption() {
-                const url = this.builtUtmUrl();
-                if (!url) return;
-                this.insertAtCursor((this.masterCaption && !this.masterCaption.endsWith('\n') ? '\n\n' : '') + url);
-                this.showUtmModal = false;
-                window.AppToast?.success('Tracked UTM link inserted.');
-            },
-
-            importBlogStory(story) {
-                if (!story) return;
-                const titleInput = document.getElementById('title');
-                if (titleInput && !titleInput.value.trim()) {
-                    titleInput.value = story.title || '';
-                }
-                this.masterCaption = `${story.title}\n\n${story.excerpt || ''}\n\nRead full story: ${story.url}`.trim();
-                if (story.media_asset_id && story.cover_url && !this.isSelected(story.media_asset_id)) {
-                    this.selectedMedia.unshift({
-                        id: story.media_asset_id,
-                        original_name: story.title,
-                        url: story.cover_url,
-                        thumbnail_url: story.cover_url,
-                        has_thumbnail_image: true,
-                        is_video: false,
-                        is_reel: false,
-                    });
-                }
-                this.showBlogPickerModal = false;
-                this.markDirty();
-                window.AppToast?.success('Imported story details from /blogs.');
-            },
-
-            setPeakSlot(daysAhead, hour, minute) {
-                const d = new Date();
-                d.setDate(d.getDate() + daysAhead);
-                if (daysAhead === 0 && (d.getHours() > hour || (d.getHours() === hour && d.getMinutes() >= minute))) {
-                    d.setDate(d.getDate() + 1);
-                }
-                d.setHours(hour, minute, 0, 0);
-                const pad = n => String(n).padStart(2, '0');
-                this.scheduledDateTime = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-            },
-
-            async openMediaPicker() {
-                this.showMediaPicker = true;
-                await this.refreshLibraryAssets();
-            },
-
-            async setPickerType(type) {
-                this.pickerType = type;
-                await this.refreshLibraryAssets();
-            },
-
-            async refreshLibraryAssets() {
-                this.libraryLoading = true;
-                try {
-                    const params = new URLSearchParams();
-                    if (this.pickerType && this.pickerType !== 'all') params.set('type', this.pickerType);
-                    if (this.pickerSearch.trim()) params.set('search', this.pickerSearch.trim());
-                    const res = await fetch('{{ route('media.api.list') }}?' + params.toString(), {
-                        headers: { 'Accept': 'application/json' },
-                    });
-                    if (res.ok) {
-                        const rows = await res.json();
-                        if (Array.isArray(rows)) {
-                            const merged = [...rows];
-                            for (const existing of this.libraryAssets) {
-                                if (!merged.some(r => r.id === existing.id)) merged.push(existing);
-                            }
-                            this.libraryAssets = merged;
-                        }
-                    }
-                } catch (e) {
-                } finally {
-                    this.libraryLoading = false;
-                }
-            },
-
-            init() {
-                if (this.selectedPlatforms.length > 0) {
-                    this.activePlatformTab = this.selectedPlatforms[0];
-                    this.previewPlatform = this.selectedPlatforms[0];
-                }
-                window.addEventListener('beforeunload', (e) => {
-                    if (this.isDirty && !this.submitting) {
-                        e.preventDefault();
-                        e.returnValue = '';
-                    }
-                });
-            },
-
-            markDirty() {
-                this.isDirty = true;
-            },
-
-            togglePlatform(p) {
-                this.markDirty();
-                if (this.selectedPlatforms.includes(p)) {
-                    if (this.selectedPlatforms.length > 1) {
-                        this.selectedPlatforms = this.selectedPlatforms.filter(item => item !== p);
-                        if (this.previewPlatform === p) {
-                            this.previewPlatform = this.selectedPlatforms[0];
-                        }
-                        if (this.activePlatformTab === p) {
-                            this.activePlatformTab = this.selectedPlatforms[0];
-                        }
-                    } else {
-                        window.AppToast.warning('At least one platform must remain selected.');
-                    }
-                } else {
-                    this.selectedPlatforms.push(p);
-                    this.previewPlatform = p;
-                    this.activePlatformTab = p;
-                }
-            },
-
-            isSelected(id) {
-                return this.selectedMedia.some(m => m.id === id);
-            },
-
-            toggleSelectAsset(asset) {
-                this.markDirty();
-                if (this.isSelected(asset.id)) {
-                    this.removeMedia(asset.id);
-                } else {
-                    this.selectedMedia.push({
-                        id: asset.id,
-                        original_name: asset.original_name || '',
-                        url: asset.url,
-                        thumbnail_url: asset.thumbnail_url || asset.url || asset.path,
-                        has_thumbnail_image: Boolean(asset.has_thumbnail_image),
-                        is_video: Boolean(asset.is_video || (asset.mime_type && asset.mime_type.startsWith('video/'))),
-                        is_reel: Boolean(asset.is_reel)
-                    });
-                }
-            },
-
-            handleMediaDrop(event) {
-                this.mediaDragging = false;
-                if (event.dataTransfer?.files?.length) {
-                    this.uploadDirectMedia(event.dataTransfer.files);
-                }
-            },
-
-            async uploadDirectMedia(fileList, inputEl = null) {
-                const files = Array.from(fileList || []);
-                if (files.length === 0 || this.mediaUploading) return;
-
-                this.mediaUploading = true;
-                this.uploadProgress = 0;
-
-                try {
-                    const extra = {
-                        asset_kind: this.uploadAssetKind || 'auto',
-                    };
-
-                    const uploadedAssets = await window.uploadMediaFiles(
-                        files,
-                        extra,
-                        (pct) => { this.uploadProgress = pct; }
-                    );
-
-                    for (const asset of uploadedAssets) {
-                        this.libraryAssets.unshift(asset);
-                        if (!this.isSelected(asset.id)) {
-                            this.toggleSelectAsset(asset);
-                        }
-                    }
-
-                    window.AppToast?.success(uploadedAssets.length + ' media file(s) uploaded and attached cleanly.');
-                    this.$nextTick(() => { if (window.initLucide) window.initLucide(); });
-                } catch (err) {
-                    window.AppToast?.error(err.message || 'Could not upload selected file.');
-                } finally {
-                    this.mediaUploading = false;
-                    if (inputEl) inputEl.value = '';
-                }
-            },
-
-            removeMedia(id) {
-                this.markDirty();
-                this.selectedMedia = this.selectedMedia.filter(m => m.id !== id);
-                if (this.slideIndex >= this.selectedMedia.length) {
-                    this.slideIndex = Math.max(0, this.selectedMedia.length - 1);
-                }
-            },
-
-            insertTemplate(content) {
-                this.masterCaption = content;
-                this.showTemplateModal = false;
-                this.markDirty();
-                window.AppToast.success('Caption template inserted.');
-            },
-
-            insertHashtags(tags) {
-                this.masterHashtags = this.masterHashtags.length > 0
-                    ? this.masterHashtags + ' ' + tags
-                    : tags;
-                this.showHashtagModal = false;
-                this.markDirty();
-                window.AppToast.success('Hashtags added.');
-            },
-
-            openScheduleModal() {
-                this.showScheduleModal = true;
-            },
-
-            confirmSchedule() {
-                if (!this.scheduledDateTime) {
-                    window.AppToast.error('Please pick a date and time.');
-                    return;
-                }
-                this.showScheduleModal = false;
-                this.submitForm('schedule');
-            },
-
-            submitForm(action) {
-                const form = document.getElementById('composer-form');
-                if (!form) {
-                    return;
-                }
-
-                const titleInput = form.querySelector('#title');
-                if (titleInput && !titleInput.value.trim()) {
-                    this.mobileStep = 'content';
-                    window.AppDialog.alert({
-                        title: 'Post title required',
-                        message: 'Please enter a post title before saving or publishing.',
-                        type: 'warning'
-                    });
-                    this.$nextTick(() => titleInput.focus());
-                    return;
-                }
-
-                if (this.selectedPlatforms.length === 0) {
-                    this.mobileStep = 'platforms';
-                    window.AppDialog.alert({
-                        title: 'Destination required',
-                        message: 'Please select at least one social media platform.',
-                        type: 'warning'
-                    });
-                    return;
-                }
-
-                this.submitting = true;
-                this.isDirty = false;
-                this.formAction = action;
-
-                // Write hidden inputs synchronously so form.submit() never races ahead of Alpine's microtask queue.
-                if (this.$refs.actionInput) {
-                    this.$refs.actionInput.value = action;
-                }
-                if (this.$refs.scheduledAtInput) {
-                    this.$refs.scheduledAtInput.value = this.scheduledDateTime || '';
-                }
-
-                this.$nextTick(() => form.submit());
-            }
-        };
-    }
-</script>
-@endpush

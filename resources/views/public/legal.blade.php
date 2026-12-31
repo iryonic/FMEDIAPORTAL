@@ -140,7 +140,7 @@
         <div class="w-full max-w-[1360px] mx-auto px-4 sm:px-8 lg:px-12 space-y-6">
             <div class="print-hide flex flex-wrap items-center justify-between gap-3">
                 <a href="{{ route('public.home') }}" class="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wide text-pub-on-bg editorial-underline-dark">
-                    <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                    <x-ui.icon name="arrow-left" class="w-4 h-4" />
                     <span>Back to homepage</span>
                 </a>
 
@@ -148,21 +148,21 @@
                     @if($otherDoc['enabled'])
                         <a href="{{ $otherRoute }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 border border-pub-on-bg/30 text-[12px] font-semibold uppercase tracking-wide text-pub-on-bg hover:bg-pub-on-bg hover:text-pub-bg transition-colors">
                             <span>{{ $otherDoc['title'] }}</span>
-                            <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                            <x-ui.icon name="arrow-right" class="w-3.5 h-3.5" />
                         </a>
                     @endif
 
                     <button type="button"
                             @click="navigator.clipboard?.writeText(window.location.href); copied = true; setTimeout(() => copied = false, 2000)"
                             class="inline-flex items-center gap-1.5 px-3.5 py-2 border border-pub-on-bg/30 text-[12px] font-semibold uppercase tracking-wide text-pub-on-bg hover:bg-pub-on-bg hover:text-pub-bg transition-colors">
-                        <i data-lucide="link-2" class="w-3.5 h-3.5"></i>
+                        <x-ui.icon name="link-2" class="w-3.5 h-3.5" />
                         <span x-text="copied ? 'Link Copied' : 'Copy Link'">Copy Link</span>
                     </button>
 
                     <button type="button"
                             @click="window.print()"
                             class="inline-flex items-center gap-1.5 px-3.5 py-2 bg-pub-on-bg text-pub-bg text-[12px] font-semibold uppercase tracking-wide hover:opacity-90 transition-opacity">
-                        <i data-lucide="printer" class="w-3.5 h-3.5"></i>
+                        <x-ui.icon name="printer" class="w-3.5 h-3.5" />
                         <span>Print / PDF</span>
                     </button>
                 </div>
@@ -212,7 +212,7 @@
 
                     <div class="p-6 bg-[#080808] text-white space-y-4 border border-[#080808]">
                         <div class="flex items-center gap-2 text-[#F5F500] text-[12px] font-semibold uppercase tracking-wide">
-                            <i data-lucide="shield-check" class="w-4 h-4"></i>
+                            <x-ui.icon name="shield-check" class="w-4 h-4" />
                             <span>Legal &amp; Compliance Desk</span>
                         </div>
 
@@ -241,7 +241,7 @@
 
                         <a href="mailto:{{ $doc['contact_email'] }}?subject={{ rawurlencode(($doc['type'] === 'privacy' ? 'Privacy / Data Request — ' : 'Legal Inquiry — ') . $doc['entity_name']) }}"
                            class="inline-flex items-center justify-center gap-2 w-full px-4 py-2.5 bg-[#F5F500] text-[#080808] font-semibold text-[12px] uppercase tracking-wide hover:bg-white transition-colors">
-                            <i data-lucide="mail" class="w-3.5 h-3.5"></i>
+                            <x-ui.icon name="mail" class="w-3.5 h-3.5" />
                             <span>Contact Compliance</span>
                         </a>
                     </div>
@@ -262,7 +262,7 @@
                             </div>
                             <a href="{{ $otherRoute }}" class="inline-flex items-center gap-2 px-5 py-3 bg-[#080808] text-[#F5F500] text-[13px] font-semibold uppercase tracking-wide hover:opacity-90 transition-opacity shrink-0">
                                 <span>Read {{ $otherDoc['title'] }}</span>
-                                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                                <x-ui.icon name="arrow-right" class="w-4 h-4" />
                             </a>
                         </div>
                     @endif

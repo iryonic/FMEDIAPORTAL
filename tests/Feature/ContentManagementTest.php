@@ -145,29 +145,30 @@ class ContentManagementTest extends TestCase
         $this->assertTrue($asset->is_video);
         Storage::disk('public')->assertExists($asset->path);
 
-        // Content index, approval queue, approval review page, and composer pre-selection all handle video cleanly
+        // Content index & approval cards show lightweight video posters without preload="metadata", while approval review mounts <video controls>
         $this->actingAs($admin)->get('/content')
             ->assertStatus(200)
-            ->assertSee('<video src="' . $asset->url . '"', false);
+            ->assertSee($asset->url, false)
+            ->assertDontSee('<video src="'.$asset->url.'"', false);
 
         $this->actingAs($admin)->get('/approvals')
             ->assertStatus(200)
-            ->assertSee('<video src="' . $asset->url . '"', false);
+            ->assertSee($asset->url, false);
 
         $this->actingAs($admin)->get("/approvals/{$post->id}")
             ->assertStatus(200)
-            ->assertSee('<video src="' . $asset->url . '"', false)
+            ->assertSee('<video src="'.$asset->url.'"', false)
             ->assertSee('controls', false);
 
         $this->actingAs($admin)->get('/media')
             ->assertStatus(200)
             ->assertSee('Use in post')
-            ->assertSee('Create social post');
+            ->assertSee('Create post');
 
-        $this->actingAs($admin)->get('/content/create?media_id=' . $asset->id)
+        $this->actingAs($admin)->get('/content/create?media_id='.$asset->id)
             ->assertStatus(200)
-            ->assertSee('Reel / Short (9:16)')
-            ->assertSee('"id":' . $asset->id, false);
+            ->assertSee('Reel / Short (9:16 vertical)')
+            ->assertSee('"id":'.$asset->id, false);
     }
 
     public function test_enterprise_content_studio_variants_media_ordering_and_duplicate_flow(): void
@@ -196,9 +197,9 @@ class ContentManagementTest extends TestCase
         // Studio page renders enterprise utilities, connected channel handle badges, and peak slots
         $this->actingAs($admin)->get('/content/create')
             ->assertStatus(200)
-            ->assertSee('Pre-flight readiness check')
-            ->assertSee('Share /blogs Story')
-            ->assertSee('UTM Link')
+            ->assertSee('Publishing options')
+            ->assertSee('Promote blog')
+            ->assertSee('UTM')
             ->assertSee('Trim Master to 280')
             ->assertSee('First Comment')
             ->assertSee('@fmmedia_in');
@@ -269,7 +270,7 @@ class ContentManagementTest extends TestCase
             ->assertSee('Srinagar, India');
 
         // Duplicate flow prefills create studio with cloned title, media, and variants
-        $this->actingAs($admin)->get('/content/create?duplicate_from=' . $content->id)
+        $this->actingAs($admin)->get('/content/create?duplicate_from='.$content->id)
             ->assertStatus(200)
             ->assertSee('Duplicated Draft')
             ->assertSee('Enterprise Multi-Channel Report (Copy)')
@@ -300,8 +301,8 @@ class ContentManagementTest extends TestCase
 
         $this->actingAs($superAdmin)->get('/settings/integrations')
             ->assertStatus(200)
-            ->assertSee('Threads credentials')
-            ->assertSee('WhatsApp credentials');
+            ->assertSee('Threads OAuth app')
+            ->assertSee('WhatsApp OAuth app');
 
         $this->actingAs($superAdmin)->get('/social/accounts')
             ->assertStatus(200)
@@ -359,11 +360,14 @@ class ContentManagementTest extends TestCase
     {
         $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
 
-        // Composer renders synchronous hidden ref bindings so submitForm never falls back to 'draft'
+        // Composer renders synchronous hidden ref bindings backed by extracted content-studio.js
         $this->actingAs($admin)->get('/content/create')
             ->assertStatus(200)
-            ->assertSee('x-ref="actionInput"', false)
-            ->assertSee('this.$refs.actionInput.value = action', false);
+            ->assertSee('x-ref="actionInput"', false);
+        $this->assertStringContainsString(
+            'this.$refs.actionInput.value = action',
+            file_get_contents(resource_path('js/content-studio.js'))
+        );
 
         // Create a draft first
         $this->actingAs($admin)->post('/content', [

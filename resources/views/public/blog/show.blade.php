@@ -2,11 +2,33 @@
 
 @section('title', $post->seo_title ?: $post->title)
 
+@php
+    $settings = $post->resolved_settings;
+    $resolvedSeoDesc = $post->seo_description ?: $post->excerpt;
+    $resolvedSections = collect($post->resolved_sections)->where('enabled', true);
+    $beforeSections = $resolvedSections->where('placement', 'before_body')->values();
+    $afterSections = $resolvedSections->where('placement', 'after_body')->values();
+@endphp
+
+@push('meta')
+    @if($resolvedSeoDesc)
+        <meta name="description" content="{{ $resolvedSeoDesc }}">
+        <meta property="og:description" content="{{ $resolvedSeoDesc }}">
+    @endif
+    <meta property="og:title" content="{{ $post->seo_title ?: $post->title }}">
+    @if(!empty($settings['canonical_url']))
+        <link rel="canonical" href="{{ $settings['canonical_url'] }}">
+    @endif
+@endpush
+
 @push('styles')
 <style>
     .blog-prose h2 { font-family: 'Bebas Neue', sans-serif; font-size: 2.25rem; line-height: 1.05; text-transform: uppercase; letter-spacing: 0.015em; margin: 2.2rem 0 0.85rem; color: #080808; scroll-margin-top: 6rem; }
     .blog-prose h3 { font-size: 1.35rem; font-weight: 700; margin: 1.75rem 0 0.65rem; color: #080808; scroll-margin-top: 6rem; }
+    .blog-prose h4 { font-size: 1.1rem; font-weight: 700; margin: 1.35rem 0 0.5rem; color: #080808; }
     .blog-prose p { margin: 1.15rem 0; }
+    .blog-prose mark { background: var(--story-accent, #F5F500); color: #080808; padding: 0.05rem 0.25rem; }
+    .blog-prose code { background: #F5F5F0; border: 1px solid rgba(8,8,8,0.12); padding: 0.1rem 0.35rem; font-size: 0.88em; }
     .blog-prose blockquote { border-left: 4px solid var(--story-accent, #F5F500); background: #F7F7F3; padding: 1.15rem 1.4rem; margin: 1.75rem 0; font-size: 1.125rem; font-style: italic; color: #111114; }
     .blog-prose ul { list-style: disc; padding-left: 1.5rem; margin: 1.25rem 0; space-y: 0.45rem; }
     .blog-prose ol { list-style: decimal; padding-left: 1.5rem; margin: 1.25rem 0; }
@@ -15,14 +37,18 @@
     .blog-prose figure img, .blog-prose figure video { width: 100%; max-height: 560px; object-fit: cover; display: block; }
     .blog-prose figcaption { font-size: 0.8125rem; color: #525252; padding-top: 0.65rem; }
     .blog-prose .editorial-callout { border: 2px solid #080808; background: #FFFDF0; padding: 1.25rem 1.45rem; margin: 1.75rem 0; }
+    .blog-prose table { width: 100%; border-collapse: collapse; margin: 1.75rem 0; font-size: 0.94rem; border: 1px solid rgba(8,8,8,0.2); }
+    .blog-prose th { background: #080808; color: var(--story-accent, #F5F500); text-align: left; padding: 0.7rem 0.9rem; font-weight: 600; }
+    .blog-prose td { border-top: 1px solid rgba(8,8,8,0.15); padding: 0.65rem 0.9rem; }
     .blog-prose a { color: #080808; font-weight: 600; text-decoration: underline; text-decoration-color: var(--story-accent, #F5F500); text-decoration-thickness: 3px; text-underline-offset: 4px; }
     .blog-prose hr { border: 0; border-top: 2px solid #E5E5E0; margin: 2rem 0; }
+    .blog-dropcap > p:first-of-type::first-letter { font-family: 'Bebas Neue', sans-serif; float: left; font-size: 3.9rem; line-height: 0.82; padding-right: 0.7rem; padding-top: 0.25rem; color: #080808; }
 </style>
 @endpush
 
 @section('content')
 @php
-    $showProgress = ($site['blog_show_reading_progress'] ?? '1') === '1';
+    $showProgress = (($site['blog_show_reading_progress'] ?? '1') === '1') && ($settings['show_reading_progress'] ?? true);
     $layoutStyle = $post->layout_style ?? 'standard';
     $storyAccent = $post->accent_color
         ?: (!empty($site['blog_accent_color']) ? \App\Services\SiteContentManager::normalizeHexColor($site['blog_accent_color']) : '#F5F500');
@@ -32,6 +58,12 @@
     $isDirectMp4 = $videoUrl && preg_match('/\.(mp4|mov|webm|m4v|ogg)(\?|$)/i', $videoUrl);
     $coverUrl = $post->resolved_cover_url;
     $headerIsDark = $layoutStyle === 'magazine';
+    $isCentered = ($settings['header_align'] ?? 'left') === 'center';
+    $widthClass = match ($settings['canvas_width'] ?? 'standard') {
+        'focused' => 'max-w-[65ch] mx-auto',
+        'wide' => 'max-w-none',
+        default => 'max-w-[74ch]',
+    };
 @endphp
 
 <div x-data="{ lightboxSrc: null, lightboxAlt: '', copied: false }" @keydown.escape.window="lightboxSrc = null">
@@ -55,19 +87,22 @@
         <div class="w-full max-w-[1160px] mx-auto px-4 sm:px-8 space-y-7">
             <div class="flex flex-wrap items-center justify-between gap-4">
                 <a href="{{ route('public.blogs.index') }}" class="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wide {{ $headerIsDark ? 'text-white hover:text-[#F5F500]' : 'text-pub-on-bg editorial-underline-dark' }}">
-                    <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                    <x-ui.icon name="arrow-left" class="w-4 h-4" />
                     <span>All news & stories</span>
                 </a>
 
+                @if($settings['show_share_bar'] ?? true)
                 <button type="button"
                         @click="navigator.clipboard?.writeText(window.location.href); copied = true; setTimeout(() => copied = false, 2000)"
                         class="inline-flex items-center gap-1.5 px-3 py-1.5 border text-[12px] font-semibold uppercase tracking-wide {{ $headerIsDark ? 'border-white/25 text-white hover:border-[#F5F500]' : 'border-pub-on-bg/30 text-pub-on-bg hover:bg-pub-on-bg hover:text-pub-bg' }} transition-colors">
-                    <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+                    <x-ui.icon name="share-2" class="w-3.5 h-3.5" />
                     <span x-text="copied ? 'Link Copied' : 'Share Story'"></span>
                 </button>
+                @endif
             </div>
 
-            <div class="flex flex-wrap items-center gap-2.5 text-[12px] font-semibold uppercase tracking-wide {{ $headerIsDark ? 'text-white/75' : 'text-pub-on-bg/80' }}">
+            @if($settings['show_meta_bar'] ?? true)
+            <div class="flex flex-wrap items-center {{ $isCentered ? 'justify-center' : '' }} gap-2.5 text-[12px] font-semibold uppercase tracking-wide {{ $headerIsDark ? 'text-white/75' : 'text-pub-on-bg/80' }}">
                 @if($post->is_breaking)
                     <span class="bg-[#DC2626] text-white px-2.5 py-1">Breaking</span>
                 @endif
@@ -82,48 +117,58 @@
                 <span>&bull; {{ $post->read_time_minutes }} min read</span>
                 <span>&bull; {{ number_format($post->views_count ?? 0) }} reads</span>
             </div>
+            @endif
 
-            <h1 class="font-display text-[46px] sm:text-[68px] lg:text-[84px] leading-[0.9] uppercase">
+            <h1 class="font-display text-[46px] sm:text-[68px] lg:text-[84px] leading-[0.9] uppercase {{ $isCentered ? 'text-center' : '' }}">
                 <span class="reveal-mask" data-reveal="mask">
                     <span class="reveal-mask-line">{{ $post->title }}</span>
                 </span>
             </h1>
 
             @if($post->subtitle)
-                <p class="text-[20px] sm:text-[23px] font-medium leading-snug max-w-[58ch] {{ $headerIsDark ? 'text-white/90' : 'text-pub-on-bg/90' }}">{{ $post->subtitle }}</p>
+                <p class="text-[20px] sm:text-[23px] font-medium leading-snug max-w-[58ch] {{ $isCentered ? 'mx-auto text-center' : '' }} {{ $headerIsDark ? 'text-white/90' : 'text-pub-on-bg/90' }}">{{ $post->subtitle }}</p>
             @elseif($post->excerpt)
-                <p class="text-[17px] sm:text-[19px] font-medium leading-relaxed max-w-[60ch] {{ $headerIsDark ? 'text-white/75' : 'text-pub-on-bg/85' }}">{{ $post->excerpt }}</p>
+                <p class="text-[17px] sm:text-[19px] font-medium leading-relaxed max-w-[60ch] {{ $isCentered ? 'mx-auto text-center' : '' }} {{ $headerIsDark ? 'text-white/75' : 'text-pub-on-bg/85' }}">{{ $post->excerpt }}</p>
             @endif
 
-            @if($post->author)
-                <div class="flex items-center gap-3 pt-4 border-t {{ $headerIsDark ? 'border-white/15' : 'border-pub-on-bg/15' }}">
-                    <img src="{{ $post->author->avatar_url }}" alt="{{ $post->author->name }}" class="w-11 h-11 rounded-full object-cover border {{ $headerIsDark ? 'border-white/30' : 'border-pub-on-bg' }}">
+            @if(!empty($settings['custom_byline']))
+                <div class="flex items-center {{ $isCentered ? 'justify-center' : '' }} gap-3 pt-4 border-t {{ $headerIsDark ? 'border-white/15' : 'border-pub-on-bg/15' }}">
                     <div>
+                        <span class="text-[14px] font-semibold block">{{ $settings['custom_byline'] }}</span>
+                        @if($post->author)<span class="text-[12px] {{ $headerIsDark ? 'text-white/65' : 'text-pub-on-bg/70' }}">Filed with {{ $post->author->name }}</span>@endif
+                    </div>
+                </div>
+            @elseif($post->author)
+                <div class="flex items-center {{ $isCentered ? 'justify-center' : '' }} gap-3 pt-4 border-t {{ $headerIsDark ? 'border-white/15' : 'border-pub-on-bg/15' }}">
+                    <img src="{{ $post->author->avatar_url }}" alt="{{ $post->author->name }}" class="w-11 h-11 rounded-full object-cover border {{ $headerIsDark ? 'border-white/30' : 'border-pub-on-bg' }}">
+                    <div class="{{ $isCentered ? 'text-left' : '' }}">
                         <span class="text-[14px] font-semibold block">{{ $post->author->name }}</span>
                         <span class="text-[12px] {{ $headerIsDark ? 'text-white/65' : 'text-pub-on-bg/70' }}">{{ $post->author->role_title ?: 'Fmmedia Correspondent' }}</span>
                     </div>
                 </div>
             @endif
 
-            @if($layoutStyle === 'video_lead' && $videoUrl)
-                <div class="bg-black border border-white/15 shadow-[0_24px_60px_rgba(8,8,8,0.22)]">
-                    <div class="aspect-video w-full">
-                        @if($youtubeEmbed)
-                            <iframe src="{{ $youtubeEmbed }}" class="w-full h-full" allowfullscreen allow="autoplay; encrypted-media"></iframe>
-                        @elseif($isDirectMp4)
-                            <video src="{{ $videoUrl }}" @if($coverUrl) poster="{{ $coverUrl }}" @endif controls playsinline preload="metadata" class="w-full h-full"></video>
+            @if(($settings['show_hero_media'] ?? true))
+                @if($layoutStyle === 'video_lead' && $videoUrl)
+                    <div class="bg-black border border-white/15 shadow-[0_24px_60px_rgba(8,8,8,0.22)]">
+                        <div class="aspect-video w-full">
+                            @if($youtubeEmbed)
+                                <iframe src="{{ $youtubeEmbed }}" class="w-full h-full" allowfullscreen allow="autoplay; encrypted-media"></iframe>
+                            @elseif($isDirectMp4)
+                                <video src="{{ $videoUrl }}" @if($coverUrl) poster="{{ $coverUrl }}" @endif controls playsinline preload="metadata" class="w-full h-full"></video>
+                            @endif
+                        </div>
+                    </div>
+                @elseif($coverUrl && $layoutStyle !== 'briefing')
+                    <figure class="space-y-2">
+                        <div data-parallax="10" class="aspect-[16/9] w-full overflow-hidden bg-[#080808] shadow-[0_24px_60px_rgba(8,8,8,0.18)]">
+                            <img src="{{ $coverUrl }}" alt="{{ $post->title }}" class="w-full h-full object-cover">
+                        </div>
+                        @if($post->cover_caption)
+                            <figcaption class="text-[12px] {{ $headerIsDark ? 'text-white/60' : 'text-pub-on-bg/70' }}">{{ $post->cover_caption }}</figcaption>
                         @endif
-                    </div>
-                </div>
-            @elseif($coverUrl && $layoutStyle !== 'briefing')
-                <figure class="space-y-2">
-                    <div data-parallax="10" class="aspect-[16/9] w-full overflow-hidden bg-[#080808] shadow-[0_24px_60px_rgba(8,8,8,0.18)]">
-                        <img src="{{ $coverUrl }}" alt="{{ $post->title }}" class="w-full h-full object-cover">
-                    </div>
-                    @if($post->cover_caption)
-                        <figcaption class="text-[12px] {{ $headerIsDark ? 'text-white/60' : 'text-pub-on-bg/70' }}">{{ $post->cover_caption }}</figcaption>
-                    @endif
-                </figure>
+                    </figure>
+                @endif
             @endif
         </div>
     </section>
@@ -132,7 +177,7 @@
     <section class="bg-[#FFFFFF] text-[#080808] py-14 sm:py-20 border-t border-[#080808]/10">
         <div class="w-full max-w-[1160px] mx-auto px-4 sm:px-8 space-y-14">
 
-            @if($videoUrl && $layoutStyle !== 'video_lead')
+            @if(($settings['show_companion_video'] ?? true) && $videoUrl && $layoutStyle !== 'video_lead')
                 <!-- Companion Explainer Video Block -->
                 <div class="bg-[#080808] text-white p-4 sm:p-6 space-y-3 border border-[#080808]">
                     <div class="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#F5F500]">
@@ -167,12 +212,22 @@
                 </aside>
                 @endif
 
-                <div data-article-body class="{{ count($headings) > 0 ? 'lg:col-span-8' : 'max-w-[72ch]' }} blog-prose text-[17px] sm:text-[18px] text-[#151515] leading-[1.82]">
-                    {!! $post->rendered_body !!}
+                <div data-article-body class="{{ count($headings) > 0 ? 'lg:col-span-8' : $widthClass }} space-y-6">
+                    @if($beforeSections->isNotEmpty())
+                        @include('public.blog._sections', ['sections' => $beforeSections])
+                    @endif
+
+                    <div class="blog-prose {{ ($settings['enable_dropcap'] ?? false) ? 'blog-dropcap' : '' }} text-[17px] sm:text-[18px] text-[#151515] leading-[1.82]">
+                        {!! $post->rendered_body !!}
+                    </div>
+
+                    @if($afterSections->isNotEmpty())
+                        @include('public.blog._sections', ['sections' => $afterSections])
+                    @endif
                 </div>
             </div>
 
-            @if($galleryAssets->isNotEmpty())
+            @if(($settings['show_gallery'] ?? true) && $galleryAssets->isNotEmpty())
             <!-- Story Photo Gallery -->
             <div class="pt-10 border-t border-[#E5E5E0] space-y-5">
                 <div class="flex items-center justify-between">
@@ -191,7 +246,7 @@
             </div>
             @endif
 
-            @if(!empty($post->tags))
+            @if(($settings['show_tags'] ?? true) && !empty($post->tags))
             <div class="flex flex-wrap items-center gap-2 pt-6 border-t border-[#E5E5E0]">
                 <span class="text-[12px] font-semibold uppercase tracking-wide text-[#777777] mr-2">Tags:</span>
                 @foreach($post->tags as $t)
@@ -216,7 +271,7 @@
             </div>
             @endif
 
-            @if($relatedPosts->isNotEmpty())
+            @if(($settings['show_related_posts'] ?? true) && $relatedPosts->isNotEmpty())
             <div class="pt-12 border-t-2 border-[#080808] space-y-6">
                 <div class="flex items-center justify-between gap-4">
                     <h2 class="font-display text-[36px] leading-none uppercase text-[#080808]">MORE FROM THE JOURNAL</h2>

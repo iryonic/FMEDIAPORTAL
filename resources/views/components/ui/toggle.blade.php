@@ -11,24 +11,23 @@
     $id = $attributes->get('id', 'toggle-' . str_replace(['[', ']', '.'], '-', $name));
 @endphp
 
-<label for="{{ $id }}" class="flex items-start justify-between gap-4 p-3.5 sm:p-4 rounded-[12px] border border-[#E4E4E7] bg-white hover:bg-[#FFFBEB]/60 transition-colors cursor-pointer {{ $disabled ? 'opacity-60 cursor-not-allowed' : '' }}">
+<label for="{{ $id }}" class="flex items-start justify-between gap-4 p-3.5 rounded-[10px] border border-[#E5E7F0] dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] hover:bg-[#F9F9FE] dark:hover:bg-[#121215] hover:border-primary-border dark:hover:border-[#30303A] transition-colors cursor-pointer {{ $disabled ? 'opacity-60 cursor-not-allowed' : '' }}">
     <div class="min-w-0">
-        <span class="text-[14px] font-medium text-[#111114] block">{{ $label }}</span>
+        <span class="text-[13.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] block">{{ $label }}</span>
         @if($description)
-            <span class="text-[12px] text-[#52525B] block mt-0.5">{{ $description }}</span>
+            <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block mt-0.5 leading-snug">{{ $description }}</span>
         @endif
     </div>
 
-    <div class="relative inline-flex items-center shrink-0 pt-0.5">
+    <div class="relative inline-flex items-center shrink-0">
         <input type="checkbox"
                id="{{ $id }}"
                name="{{ $name }}"
                value="{{ $value }}"
-               {{ $checked ? 'checked' : '' }}
-               {{ $disabled ? 'disabled' : '' }}
-               {{ $attributes->except(['id', 'class']) }}
-               class="sr-only peer">
-        <div class="w-11 h-6 bg-[#D4D4D8] rounded-full peer peer-focus-visible:ring-2 peer-focus-visible:ring-[#111114] peer-focus-visible:ring-offset-2 peer-checked:bg-[#FFD426] transition-colors duration-[180ms]"></div>
-        <div class="absolute left-0.5 top-1 w-5 h-5 bg-white rounded-full shadow-xs border border-[#E4E4E7] transition-transform duration-[180ms] peer-checked:translate-x-5 peer-checked:border-[#111114]"></div>
+               @if($checked) checked @endif
+               @if($disabled) disabled @endif
+               class="sr-only peer"
+               {{ $attributes->except(['class', 'id']) }}>
+        <div class="ui-toggle-track overflow-hidden w-11 h-6 bg-[#D4D7E5] dark:bg-[#27272F] rounded-full peer peer-focus-visible:ring-3 peer-focus-visible:ring-primary/30 peer-checked:bg-primary dark:peer-checked:bg-primary transition-colors duration-200 relative after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:w-[18px] after:h-[18px] after:bg-white after:rounded-full after:shadow-xs peer-checked:after:translate-x-5"></div>
     </div>
 </label>

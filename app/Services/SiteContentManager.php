@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\BlogPost;
 use App\Models\MediaAsset;
 use App\Models\SystemSetting;
+use Illuminate\Support\Facades\Cache;
 
 class SiteContentManager
 {
@@ -13,6 +14,13 @@ class SiteContentManager
         $heroFallback = asset('images/studio-hero.jpg');
 
         return [
+            // Workspace Brand Accent Color, Typography & Page Transitions
+            'brand_primary_color' => '#673DE6',
+            'admin_font_family' => 'inter',
+            'page_transitions_enabled' => '1',
+            'page_transition_style' => 'curtain',
+            'page_transition_scope' => 'both',
+
             // Navigation, Theme Colors, Subpage Headers & Footer
             'site_bg_color' => '#F5F500',
             'site_footer_tagline' => 'An all-in-one integrated media company delivering daily news, original video series, and informative stories across every screen.',
@@ -191,6 +199,11 @@ class SiteContentManager
 
     public static function all(): array
     {
+        return Cache::remember('site_content_manager:all', 300, static fn () => self::computeAll());
+    }
+
+    private static function computeAll(): array
+    {
         $defaults = self::defaults();
 
         $stored = SystemSetting::whereIn('group', ['public_site', 'general'])
@@ -201,7 +214,7 @@ class SiteContentManager
             ->all();
 
         // Preserve compatibility with pre-existing client_testimonials key if set outside group
-        if (!array_key_exists('client_testimonials', $stored)) {
+        if (! array_key_exists('client_testimonials', $stored)) {
             $rawTestimonials = SystemSetting::where('key', 'client_testimonials')->value('value');
             if ($rawTestimonials !== null) {
                 $stored['client_testimonials'] = $rawTestimonials;
@@ -210,8 +223,9 @@ class SiteContentManager
 
         $merged = [];
         foreach ($defaults as $key => $defaultValue) {
-            if (!array_key_exists($key, $stored) || $stored[$key] === null) {
+            if (! array_key_exists($key, $stored) || $stored[$key] === null) {
                 $merged[$key] = $defaultValue;
+
                 continue;
             }
 
@@ -253,6 +267,11 @@ class SiteContentManager
         }
 
         $merged['site_bg_color'] = self::normalizeHexColor($merged['site_bg_color'] ?? '#F5F500');
+        $merged['brand_primary_color'] = \App\Support\BrandTheme::normalize($merged['brand_primary_color'] ?? '#673DE6');
+        $merged['admin_font_family'] = \App\Support\BrandTheme::normalizeFont($merged['admin_font_family'] ?? 'inter');
+        $merged['page_transitions_enabled'] = in_array(strtolower((string) ($stored['page_transitions_enabled'] ?? $merged['page_transitions_enabled'] ?? '1')), ['0', 'false', 'off'], true) ? '0' : '1';
+        $merged['page_transition_style'] = \App\Support\BrandTheme::normalizeTransitionStyle($merged['page_transition_style'] ?? 'curtain');
+        $merged['page_transition_scope'] = \App\Support\BrandTheme::normalizeTransitionScope($merged['page_transition_scope'] ?? 'both');
 
         foreach ([
             'site_hero_image',
@@ -262,7 +281,7 @@ class SiteContentManager
             'site_studio_main_image',
             'site_studio_overlap_image',
         ] as $mediaUrlKey) {
-            if (!empty($merged[$mediaUrlKey])) {
+            if (! empty($merged[$mediaUrlKey])) {
                 $merged[$mediaUrlKey] = (string) self::normalizeLocalMediaUrl($merged[$mediaUrlKey]);
             }
         }
@@ -270,7 +289,7 @@ class SiteContentManager
         foreach (['site_services', 'site_process_stages'] as $arrayKey) {
             if (isset($merged[$arrayKey]) && is_array($merged[$arrayKey])) {
                 foreach ($merged[$arrayKey] as $i => $row) {
-                    if (!empty($row['image_url'])) {
+                    if (! empty($row['image_url'])) {
                         $merged[$arrayKey][$i]['image_url'] = (string) self::normalizeLocalMediaUrl($row['image_url']);
                     }
                 }
@@ -294,7 +313,7 @@ class SiteContentManager
             $g = $m[1][1];
             $b = $m[1][2];
 
-            return '#' . $r . $r . $g . $g . $b . $b;
+            return '#'.$r.$r.$g.$g.$b.$b;
         }
 
         return strtoupper($fallback);
@@ -395,23 +414,25 @@ class SiteContentManager
 
     public static function resolveMediaUrl(?string $value): ?string
     {
-        if (!$value) {
+        if (! $value) {
             return null;
         }
         if (is_numeric($value)) {
             $asset = MediaAsset::find((int) $value);
+
             return $asset?->url;
         }
+
         return self::normalizeLocalMediaUrl($value);
     }
 
     public static function parseYoutubeEmbedUrl(?string $url): ?string
     {
-        if (!$url) {
+        if (! $url) {
             return null;
         }
         if (preg_match('~(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/shorts/)([a-zA-Z0-9_-]{6,})~', $url, $m)) {
-            return 'https://www.youtube.com/embed/' . $m[1];
+            return 'https://www.youtube.com/embed/'.$m[1];
         }
 
         return null;
@@ -446,7 +467,7 @@ class SiteContentManager
         $prefix = $docType === 'terms' ? 'legal_terms_' : 'legal_privacy_';
         $defaultBody = $docType === 'terms' ? self::defaultTermsAndConditionsHtml() : self::defaultPrivacyPolicyHtml();
 
-        $rawBody = trim((string) ($site[$prefix . 'body'] ?? '')) ?: $defaultBody;
+        $rawBody = trim((string) ($site[$prefix.'body'] ?? '')) ?: $defaultBody;
         $resolvedBody = $replaceTokens($rawBody);
         $sanitizedHtml = BlogPost::sanitizeRichBody($resolvedBody);
         $headings = BlogPost::extractTableOfContents($sanitizedHtml);
@@ -454,12 +475,12 @@ class SiteContentManager
 
         return [
             'type' => $docType,
-            'enabled' => ($site[$prefix . 'enabled'] ?? '1') === '1',
-            'title' => trim((string) ($site[$prefix . 'title'] ?? ($docType === 'terms' ? 'Terms & Conditions' : 'Privacy Policy'))),
-            'subtitle' => $replaceTokens($site[$prefix . 'subtitle'] ?? ''),
-            'badge' => trim((string) ($site[$prefix . 'badge'] ?? '')),
-            'effective_date' => trim((string) ($site[$prefix . 'effective_date'] ?? 'December 1, 2026')),
-            'version' => trim((string) ($site[$prefix . 'version'] ?? 'v2.1')),
+            'enabled' => ($site[$prefix.'enabled'] ?? '1') === '1',
+            'title' => trim((string) ($site[$prefix.'title'] ?? ($docType === 'terms' ? 'Terms & Conditions' : 'Privacy Policy'))),
+            'subtitle' => $replaceTokens($site[$prefix.'subtitle'] ?? ''),
+            'badge' => trim((string) ($site[$prefix.'badge'] ?? '')),
+            'effective_date' => trim((string) ($site[$prefix.'effective_date'] ?? 'December 1, 2026')),
+            'version' => trim((string) ($site[$prefix.'version'] ?? 'v2.1')),
             'html' => $sanitizedHtml,
             'headings' => $headings,
             'reading_minutes' => max(1, (int) ceil($plainWords / 210)),

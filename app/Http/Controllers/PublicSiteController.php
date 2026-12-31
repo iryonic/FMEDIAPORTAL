@@ -75,9 +75,8 @@ class PublicSiteController extends Controller
 
         $activePlatforms = SocialPlatform::where('is_active', true)->orderBy('id')->get();
         $teamMembers = User::where('status', 'active')
-            ->whereNotNull('bio')
             ->orderBy('id')
-            ->take(4)
+            ->take(6)
             ->get();
 
         $stats = [

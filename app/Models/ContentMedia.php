@@ -16,6 +16,12 @@ class ContentMedia extends Model
         'content_id',
         'media_asset_id',
         'sort_order',
+        'slide_meta',
+    ];
+
+    protected $casts = [
+        'sort_order' => 'integer',
+        'slide_meta' => 'array',
     ];
 
     public function content(): BelongsTo
@@ -28,4 +34,3 @@ class ContentMedia extends Model
         return $this->belongsTo(MediaAsset::class);
     }
 }
-

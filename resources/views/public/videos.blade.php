@@ -92,7 +92,7 @@
 
                             <span class="absolute inset-0 flex items-center justify-center bg-black/20 group-hover:bg-black/0 transition-colors">
                                 <span class="w-12 h-12 bg-pub-bg text-pub-on-bg border border-white/15 flex items-center justify-center transition-transform duration-300 group-hover:scale-110">
-                                    <i data-lucide="play" class="w-5 h-5 ml-0.5"></i>
+                                    <x-ui.icon name="play" class="w-5 h-5 ml-0.5" />
                                 </span>
                             </span>
                         </button>

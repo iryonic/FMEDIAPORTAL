@@ -4,412 +4,338 @@
 @section('page_title', 'Settings')
 
 @section('content')
-<div class="space-y-6" x-data="r2StorageSettings()">
+<div class="flex flex-col xl:flex-row gap-6 items-start" x-data="r2StorageSettings()">
     @include('settings._tabs')
 
-    <x-ui.page-header
-        title="Cloudflare R2 object storage"
-        description="Offload images, videos, and 9:16 reels from local hosting disk to a zero-egress Cloudflare R2 bucket." />
+    <div class="flex-1 min-w-0 w-full space-y-6">
+        <x-ui.page-header title="Cloudflare R2 storage"
+                          description="Configure zero-egress object storage, monitor bucket quota, and automate post-publish media cleanup." />
 
-    <!-- Storage Overview KPI Strip -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
-        <x-ui.stat-card
-            label="Active upload disk"
-            :value="$isActive ? 'Cloudflare R2' : 'Local Disk'"
-            :context="$isActive ? ('Bucket: ' . ($r2Config['bucket'] ?: 'Configured')) : 'Storing in storage/app/public'"
-            icon="hard-drive"
-            :tone="$isActive ? 'success' : 'primary'" />
+        <!-- Storage Overview Strip -->
+        <x-ui.kpi-strip :items="[
+            ['label' => 'Active disk', 'value' => $isActive ? 'Cloudflare R2' : 'Local Disk', 'meta' => $isActive ? ($r2Config['bucket'] ?: 'Active') : 'Local storage', 'metaClass' => $isActive ? 'text-[#00865A] dark:text-[#34D399] font-medium' : 'text-[#5D6078] dark:text-[#A1A1B5]'],
+            ['label' => 'R2 objects', 'value' => number_format($r2AssetsCount), 'meta' => number_format($r2AssetsBytes / 1048576, 1) . ' MB'],
+            ['label' => 'Local assets', 'value' => number_format($localAssetsCount), 'meta' => number_format($localAssetsBytes / 1048576, 1) . ' MB'],
+            ['label' => 'Public CDN', 'value' => !empty($r2Config['public_url']) ? 'Ready' : 'Unset', 'meta' => !empty($r2Config['public_url']) ? 'URL active' : 'Configure URL', 'metaClass' => !empty($r2Config['public_url']) ? 'text-[#00865A] dark:text-[#34D399]' : 'text-[#B45309] dark:text-[#FBBF24]'],
+        ]" />
 
-        <x-ui.stat-card
-            label="R2 bucket assets"
-            :value="number_format($r2AssetsCount)"
-            :context="number_format($r2AssetsBytes / 1048576, 2) . ' MB hosted on R2'"
-            icon="cloud"
-            tone="dark" />
-
-        <x-ui.stat-card
-            label="Local disk assets"
-            :value="number_format($localAssetsCount)"
-            :context="number_format($localAssetsBytes / 1048576, 2) . ' MB on server disk'"
-            icon="folder"
-            tone="neutral" />
-
-        <x-ui.stat-card
-            label="Public CDN URL"
-            :value="!empty($r2Config['public_url']) ? 'Configured' : 'Not set'"
-            :context="!empty($r2Config['public_url']) ? $r2Config['public_url'] : 'Required for public playback'"
-            icon="globe"
-            :tone="!empty($r2Config['public_url']) ? 'success' : 'warning'" />
-    </div>
-
-    <!-- Real-Time R2 Bucket Quota & Auto-Cleanup Meter -->
-    <div class="hub-card p-5 sm:p-6 space-y-4">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-                <div class="flex flex-wrap items-center gap-2.5">
-                    <h3 class="text-[16px] font-semibold text-[#111114]">Real-time R2 bucket quota & storage shield</h3>
-                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums"
-                          :class="usage.tone === 'critical' ? 'bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA]' : (usage.tone === 'warning' ? 'bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]' : 'bg-[#F0FDF4] text-[#14532D] border border-[#BBF7D0]')"
-                          x-text="(usage.percent_used ?? 0) + '% of ' + (usage.quota_formatted || '10.00 GB') + ' used'"></span>
-                    <template x-if="usage.live_bucket && usage.live_bucket.success">
-                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F4F4F5] text-[#111114] border border-[#E4E4E7] tabular-nums"
-                              x-text="'Live bucket sync: ' + usage.live_bucket.objects + ' object(s) &bull; ' + usage.live_bucket.formatted + ' (' + usage.live_bucket.latency_ms + ' ms)'"></span>
+        <!-- Real-Time R2 Bucket Quota & Auto-Cleanup Meter -->
+        <div class="hub-card p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 class="text-[15px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Real-time R2 bucket quota</h2>
+                        <span class="px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium tabular-nums border"
+                              :class="usage.tone === 'critical' ? 'bg-[#FEF3F2] dark:bg-[#2C0B0E] text-[#D92D20] dark:text-[#F87171] border-[#FECACA] dark:border-[#4F1519]' : (usage.tone === 'warning' ? 'bg-[#FFFBEB] dark:bg-[#291E05] text-[#B45309] dark:text-[#FBBF24] border-[#FDE68A] dark:border-[#4A360B]' : 'bg-[#ECFDF5] dark:bg-[#06281D] text-[#00865A] dark:text-[#34D399] border-[#A7F3D0] dark:border-[#0E4A35]')"
+                              x-text="(usage.percent_used ?? 0) + '% of ' + (usage.quota_formatted || '10.00 GB') + ' used'"></span>
+                        <template x-if="usage.live_bucket && usage.live_bucket.success">
+                            <span class="px-2.5 py-0.5 rounded-[6px] text-[11px] font-mono font-medium bg-[#F7F8FC] dark:bg-[#11131B] text-[#1D1E2C] dark:text-[#F4F5FF] border border-[#E5E7F0] dark:border-[#26262C] tabular-nums"
+                                  x-text="usage.live_bucket.objects + ' objects · ' + usage.live_bucket.formatted"></span>
+                        </template>
+                    </div>
+                    <template x-if="usage.live_bucket && !usage.live_bucket.success && usage.live_bucket.error">
+                        <p class="text-[12px] font-medium text-[#D92D20] dark:text-[#F87171] mt-1" x-text="usage.live_bucket.error"></p>
                     </template>
                 </div>
-                <p class="text-[12px] text-[#52525B] mt-1">
-                    Tracks active objects in your R2 bucket against the configured storage cap so you stay comfortably under Cloudflare R2's 10 GB free plan.
-                </p>
-                <template x-if="usage.live_bucket && !usage.live_bucket.success && usage.live_bucket.error">
-                    <p class="text-[12px] text-[#DC2626] mt-1" x-text="'Live bucket probe fallback to portal ledger: ' + usage.live_bucket.error"></p>
-                </template>
-            </div>
 
-            <div class="flex flex-wrap items-center gap-2.5 shrink-0">
-                <button type="button"
-                        @click="refreshUsage()"
-                        :disabled="refreshingUsage || !@json($isConfigured)"
-                        class="btn-base btn-secondary btn-sm btn-mobile-touch disabled:opacity-50 disabled:cursor-not-allowed">
-                    <i data-lucide="refresh-cw" class="w-4 h-4" :class="refreshingUsage ? 'animate-spin' : ''"></i>
-                    <span x-text="refreshingUsage ? 'Syncing R2...' : 'Refresh live bucket usage'"></span>
-                </button>
-
-                <form action="{{ route('settings.storage.purge-published') }}" method="POST" data-single-submit>
-                    @csrf
-                    <button type="submit"
-                            :disabled="Number(usage.purgeable_count || 0) === 0"
-                            class="btn-base btn-dark btn-sm btn-mobile-touch disabled:opacity-50 disabled:cursor-not-allowed">
-                        <i data-lucide="trash-2" class="w-4 h-4"></i>
-                        <span x-text="Number(usage.purgeable_count || 0) > 0 ? ('Purge ' + usage.purgeable_count + ' published (' + usage.purgeable_formatted + ')') : 'Nothing to purge'"></span>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <button type="button"
+                            @click="refreshUsage()"
+                            :disabled="refreshingUsage || !@json($isConfigured)"
+                            class="btn-base btn-secondary btn-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                        <x-ui.icon name="refresh-cw" class="w-3.5 h-3.5" ::class="refreshingUsage ? 'animate-spin' : ''" />
+                        <span x-text="refreshingUsage ? 'Syncing...' : 'Sync usage'"></span>
                     </button>
-                </form>
-            </div>
-        </div>
 
-        <!-- Progress Gauge -->
-        <div class="space-y-2">
-            <div class="w-full h-3 rounded-full bg-[#ECECEE] overflow-hidden border border-[#E4E4E7]">
-                <div class="h-full rounded-full transition-all duration-500"
-                     :class="usage.tone === 'critical' ? 'bg-[#DC2626]' : (usage.tone === 'warning' ? 'bg-[#D97706]' : 'bg-[#111114]')"
-                     :style="'width: ' + Math.min(100, Math.max(Number(usage.effective_bytes || 0) > 0 ? 2 : 0, Number(usage.percent_used || 0))) + '%'"></div>
-            </div>
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-                <div class="p-3 rounded-[10px] bg-[#FAFAFA] border border-[#E4E4E7]">
-                    <span class="text-[11px] text-[#71717A] block">Active R2 usage</span>
-                    <span class="text-[14px] font-semibold text-[#111114] tabular-nums" x-text="(usage.effective_formatted || '0 B') + ' / ' + (usage.quota_formatted || '10.00 GB')"></span>
-                </div>
-                <div class="p-3 rounded-[10px] bg-[#FAFAFA] border border-[#E4E4E7]">
-                    <span class="text-[11px] text-[#71717A] block">Remaining free space</span>
-                    <span class="text-[14px] font-semibold text-[#15803D] tabular-nums" x-text="usage.remaining_formatted || '10.00 GB'"></span>
-                </div>
-                <div class="p-3 rounded-[10px] bg-[#FAFAFA] border border-[#E4E4E7]">
-                    <span class="text-[11px] text-[#71717A] block">Ready to purge safely</span>
-                    <span class="text-[14px] font-semibold text-[#111114] tabular-nums" x-text="(usage.purgeable_count || 0) + ' file(s) &bull; ' + (usage.purgeable_formatted || '0 B')"></span>
-                </div>
-                <div class="p-3 rounded-[10px] bg-[#FAFAFA] border border-[#E4E4E7]">
-                    <span class="text-[11px] text-[#71717A] block">Reclaimed so far</span>
-                    <span class="text-[14px] font-semibold text-[#111114] tabular-nums" x-text="(usage.reclaimed_formatted || '0 B') + ' (' + (usage.purged_count || 0) + ' file(s))'"></span>
+                    <form action="{{ route('settings.storage.purge-published') }}" method="POST"
+                          data-confirm="Purge all eligible published social media binaries from R2? Website CMS, Blog, Portfolio, Video, and pending/failed files stay protected."
+                          data-confirm-title="Purge published R2 assets">
+                        @csrf
+                        <button type="submit"
+                                :disabled="Number(usage.purgeable_count || 0) === 0"
+                                class="btn-base btn-danger-outline btn-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                            <x-ui.icon name="trash-2" class="w-3.5 h-3.5" />
+                            <span x-text="Number(usage.purgeable_count || 0) > 0 ? ('Purge ' + usage.purgeable_count + ' (' + usage.purgeable_formatted + ')') : 'No purgeable files'"></span>
+                        </button>
+                    </form>
                 </div>
             </div>
-        </div>
-    </div>
 
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <!-- Main R2 Credentials & Activation Form -->
-        <div class="xl:col-span-7 hub-card p-5 sm:p-6 space-y-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E4E4E7]">
-                <div>
-                    <h3 class="text-[16px] font-semibold text-[#111114]">R2 bucket connection & API keys</h3>
-                    <p class="text-[12px] text-[#52525B] mt-0.5">Credentials are encrypted with Laravel AES-256 app encryption before storing in MySQL.</p>
+            <div class="space-y-3">
+                <div class="w-full h-2.5 rounded-full bg-primary-soft dark:bg-[#18181F] overflow-hidden">
+                    <div class="h-full rounded-full transition-[width] duration-300"
+                         :class="usage.tone === 'critical' ? 'bg-[#D92D20]' : (usage.tone === 'warning' ? 'bg-[#F59E0B]' : 'bg-primary')"
+                         :style="'width: ' + Math.min(100, Math.max(Number(usage.effective_bytes || 0) > 0 ? 2 : 0, Number(usage.percent_used || 0))) + '%'"></div>
                 </div>
-                @if($isActive)
-                    <x-ui.status-badge status="connected" label="R2 Active" />
-                @elseif($isConfigured)
-                    <x-ui.status-badge status="warning" label="Ready (Standby)" />
-                @else
-                    <x-ui.status-badge status="warning" label="Not configured" />
-                @endif
-            </div>
-
-            <form action="{{ route('settings.storage.update') }}" method="POST" class="space-y-5" data-single-submit>
-                @csrf
-
-                <!-- Active Driver Toggle -->
-                <label class="flex items-start justify-between gap-4 p-4 rounded-[12px] border cursor-pointer transition-colors"
-                       :class="enabled ? 'bg-[#F0FDF4] border-[#86EFAC]' : 'bg-[#F4F4F5] border-[#E4E4E7]'">
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
                     <div>
-                        <span class="font-semibold text-[14px] text-[#111114] block">Store all new media uploads on Cloudflare R2</span>
-                        <span class="text-[12px] text-[#52525B] block mt-0.5">
-                            Existing local uploads stay intact and continue serving from <code class="px-1 py-0.5 rounded bg-white border border-[#E4E4E7]">/storage</code> until you migrate them.
+                        <span class="text-[11.5px] text-[#5D6078] dark:text-[#A1A1B5] block">Active usage</span>
+                        <span class="text-[15.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF] tabular-nums" x-text="(usage.effective_formatted || '0 B') + ' / ' + (usage.quota_formatted || '10.00 GB')"></span>
+                    </div>
+                    <div>
+                        <span class="text-[11.5px] text-[#5D6078] dark:text-[#A1A1B5] block">Remaining</span>
+                        <span class="text-[15.5px] font-semibold text-[#00865A] dark:text-[#34D399] tabular-nums" x-text="usage.remaining_formatted || '10.00 GB'"></span>
+                    </div>
+                    <div>
+                        <span class="text-[11.5px] text-[#5D6078] dark:text-[#A1A1B5] block">Purgeable</span>
+                        <span class="text-[15.5px] font-semibold text-[#B45309] dark:text-[#FBBF24] tabular-nums" x-text="(usage.purgeable_count || 0) + ' · ' + (usage.purgeable_formatted || '0 B')"></span>
+                    </div>
+                    <div>
+                        <span class="text-[11.5px] text-[#5D6078] dark:text-[#A1A1B5] block">Reclaimed</span>
+                        <span class="text-[15.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF] tabular-nums" x-text="(usage.reclaimed_formatted || '0 B') + ' (' + (usage.purged_count || 0) + ')'"></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <!-- Left 7 Cols: R2 Credentials & Rules -->
+            <div class="xl:col-span-7 hub-card p-5 sm:p-6 space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E5E7F0] dark:border-[#26262C]">
+                    <div>
+                        <h2 class="text-[15.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">R2 bucket connection &amp; API keys</h2>
+                        <p class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5] mt-0.5">Credentials are encrypted with AES-256 app encryption at rest.</p>
+                    </div>
+                    <x-ui.status-badge :status="$isActive ? 'connected' : 'warning'" :label="$isActive ? 'R2 Active' : ($isConfigured ? 'Standby' : 'Not configured')" />
+                </div>
+
+                <form action="{{ route('settings.storage.update') }}" method="POST" class="space-y-5" data-async-save>
+                    @csrf
+
+                    <!-- Active Driver Switch -->
+                    <label class="flex items-start justify-between gap-4 p-4 rounded-[8px] border cursor-pointer transition-colors"
+                           :class="enabled ? 'bg-primary-soft border-primary-border' : 'bg-[#F7F8FC] dark:bg-[#11131B] border-[#E5E7F0] dark:border-[#26262C]'">
+                        <div>
+                            <span class="font-semibold text-[13.5px] text-[#1D1E2C] dark:text-[#F4F5FF] block">Store all new media uploads on Cloudflare R2</span>
+                            <span class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5] block mt-0.5">
+                                Existing local uploads stay reachable under <code class="px-1 py-0.5 rounded bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#26262C]">/storage</code> until migrated.
+                            </span>
+                        </div>
+                        <input type="hidden" name="enabled" value="0">
+                        <span class="relative inline-flex items-center shrink-0 mt-0.5">
+                            <input type="checkbox" name="enabled" value="1" x-model="enabled" class="peer sr-only">
+                            <span class="w-10 h-6 rounded-full bg-[#D1D5DB] dark:bg-[#26262C] peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-5 after:h-5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>
                         </span>
-                    </div>
-                    <input type="hidden" name="enabled" value="0">
-                    <input type="checkbox"
-                           name="enabled"
-                           value="1"
-                           x-model="enabled"
-                           class="w-5 h-5 mt-0.5 accent-[#111114] shrink-0">
-                </label>
+                    </label>
 
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                        <label for="r2_account_id" class="form-label">Cloudflare Account ID</label>
-                        <input id="r2_account_id"
-                               type="text"
-                               name="account_id"
-                               x-model="accountId"
-                               value="{{ old('account_id', $r2Config['account_id']) }}"
-                               class="form-input font-mono text-[13px]"
-                               placeholder="e.g. 9f3c2a1b4d8e7f6a...">
-                        <p class="text-[11px] text-[#71717A] mt-1">32-char ID shown in Cloudflare Dashboard &rarr; R2 sidebar.</p>
-                        @error('account_id')
-                            <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                        @enderror
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label for="r2_account_id" class="form-label">Cloudflare Account ID</label>
+                            <input id="r2_account_id" type="text" name="account_id" x-model="accountId"
+                                   value="{{ old('account_id', $r2Config['account_id']) }}"
+                                   class="form-input font-mono text-[13px]" placeholder="32-character ID">
+                            <x-ui.field-error field="account_id" />
+                        </div>
+
+                        <div>
+                            <label for="r2_bucket" class="form-label">R2 Bucket Name</label>
+                            <input id="r2_bucket" type="text" name="bucket" x-model="bucket"
+                                   value="{{ old('bucket', $r2Config['bucket']) }}"
+                                   class="form-input font-mono text-[13px]" placeholder="e.g. fmmedia-assets">
+                            <x-ui.field-error field="bucket" />
+                        </div>
                     </div>
 
                     <div>
-                        <label for="r2_bucket" class="form-label">R2 Bucket Name</label>
-                        <input id="r2_bucket"
-                               type="text"
-                               name="bucket"
-                               x-model="bucket"
-                               value="{{ old('bucket', $r2Config['bucket']) }}"
-                               class="form-input font-mono text-[13px]"
-                               placeholder="e.g. fmmedia-assets">
-                        @error('bucket')
-                            <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                        @enderror
-                    </div>
-                </div>
-
-                <div>
-                    <label for="r2_endpoint" class="form-label">S3 API Endpoint URL</label>
-                    <input id="r2_endpoint"
-                           type="url"
-                           name="endpoint"
-                           x-model="endpoint"
-                           :placeholder="accountId ? ('https://' + accountId.trim() + '.r2.cloudflarestorage.com') : 'https://<ACCOUNT_ID>.r2.cloudflarestorage.com'"
-                           value="{{ old('endpoint', $r2Config['endpoint']) }}"
-                           class="form-input font-mono text-[13px]">
-                    <p class="text-[11px] text-[#71717A] mt-1">Leave blank to auto-build from your Account ID (<code class="text-[11px]">https://&lt;account-id&gt;.r2.cloudflarestorage.com</code>).</p>
-                    @error('endpoint')
-                        <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                    @enderror
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                        <label for="r2_public_url" class="form-label">Public Bucket / CDN Base URL</label>
-                        <input id="r2_public_url"
-                               type="url"
-                               name="public_url"
-                               x-model="publicUrl"
-                               value="{{ old('public_url', $r2Config['public_url']) }}"
-                               class="form-input font-mono text-[13px]"
-                               placeholder="https://media.fmmedia.in or https://pub-xxxx.r2.dev">
-                        <p class="text-[11px] text-[#71717A] mt-1">Used for public pages, blogs, and Instagram/Facebook video URLs.</p>
-                        @error('public_url')
-                            <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <div>
-                        <label for="r2_path_prefix" class="form-label">Object Key Prefix (optional)</label>
-                        <input id="r2_path_prefix"
-                               type="text"
-                               name="path_prefix"
-                               x-model="pathPrefix"
-                               value="{{ old('path_prefix', $r2Config['path_prefix']) }}"
-                               class="form-input font-mono text-[13px]"
-                               placeholder="e.g. prod (leave blank for media/...)">
-                        @error('path_prefix')
-                            <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                        @enderror
-                    </div>
-                </div>
-
-                <div>
-                    <label for="r2_access_key_id" class="form-label">R2 Access Key ID</label>
-                    <input id="r2_access_key_id"
-                           type="text"
-                           name="access_key_id"
-                           x-model="accessKeyId"
-                           value="{{ old('access_key_id', $r2Config['access_key_id']) }}"
-                           class="form-input font-mono text-[13px]"
-                           placeholder="Paste Access Key ID from R2 API Token">
-                    @error('access_key_id')
-                        <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                    @enderror
-                </div>
-
-                <div>
-                    <x-ui.password-input
-                        id="r2_secret_access_key"
-                        name="secret_access_key"
-                        label="R2 Secret Access Key"
-                        autocomplete="new-password"
-                        x-model="secretAccessKey"
-                        :hint="$hasSecret ? 'Encrypted Secret Access Key is stored. Leave blank to keep existing key.' : 'Paste Secret Access Key shown once when creating the R2 API token.'"
-                        :placeholder="$hasSecret ? '•••••••••••••••• (stored)' : 'Enter R2 Secret Access Key'" />
-
-                    @if($hasSecret)
-                        <label class="inline-flex items-center gap-2 mt-2 text-[12px] text-[#52525B] cursor-pointer">
-                            <input type="checkbox" name="clear_secret_access_key" value="1" class="rounded-[4px] border-[#D4D4D8] accent-[#111114]">
-                            <span>Remove stored secret key</span>
-                        </label>
-                    @endif
-                </div>
-
-                <!-- Free-Tier Quota Shield & Post-Publish Auto-Cleanup -->
-                <div class="p-4 rounded-[12px] bg-[#FAFAFA] border border-[#E4E4E7] space-y-4">
-                    <div>
-                        <h4 class="text-[14px] font-semibold text-[#111114]">Free-tier quota shield & auto-cleanup</h4>
-                        <p class="text-[12px] text-[#52525B] mt-0.5">Prevent exceeding R2's 10 GB free limit by auto-deleting published social files while keeping Blogs, Portfolio, Videos, and pending jobs safe.</p>
+                        <label for="r2_endpoint" class="form-label">S3 API Endpoint URL</label>
+                        <input id="r2_endpoint" type="url" name="endpoint" x-model="endpoint"
+                               :placeholder="accountId ? ('https://' + accountId.trim() + '.r2.cloudflarestorage.com') : 'https://<ACCOUNT_ID>.r2.cloudflarestorage.com'"
+                               value="{{ old('endpoint', $r2Config['endpoint']) }}"
+                               class="form-input font-mono text-[13px]">
+                        <x-ui.field-error field="endpoint" />
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label for="r2_quota_gb" class="form-label">R2 Storage Cap (GB)</label>
-                            <input id="r2_quota_gb"
-                                   type="number"
-                                   step="0.1"
-                                   min="0.1"
-                                   max="5000"
-                                   name="quota_gb"
-                                   x-model="quotaGb"
-                                   value="{{ old('quota_gb', $r2Config['quota_gb'] ?? 10) }}"
-                                   class="form-input font-mono text-[13px]">
-                            <p class="text-[11px] text-[#71717A] mt-1">Default: 10 GB (Cloudflare R2 Free Tier ceiling).</p>
-                            @error('quota_gb')
-                                <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                            @enderror
+                            <label for="r2_public_url" class="form-label">Public Bucket / CDN Base URL</label>
+                            <input id="r2_public_url" type="url" name="public_url" x-model="publicUrl"
+                                   value="{{ old('public_url', $r2Config['public_url']) }}"
+                                   class="form-input font-mono text-[13px]" placeholder="https://media.fmmedia.in">
+                            <x-ui.field-error field="public_url" />
                         </div>
 
                         <div>
-                            <label for="r2_auto_purge_delay_hours" class="form-label">Wait Hours Before Auto-Purge</label>
-                            <input id="r2_auto_purge_delay_hours"
-                                   type="number"
-                                   min="0"
-                                   max="720"
-                                   name="auto_purge_delay_hours"
-                                   x-model="autoPurgeDelayHours"
-                                   value="{{ old('auto_purge_delay_hours', $r2Config['auto_purge_delay_hours'] ?? 0) }}"
-                                   class="form-input font-mono text-[13px]">
-                            <p class="text-[11px] text-[#71717A] mt-1">0 = delete immediately right after final social channel publishes.</p>
-                            @error('auto_purge_delay_hours')
-                                <p class="text-[12px] text-[#DC2626] mt-1">{{ $message }}</p>
-                            @enderror
+                            <label for="r2_path_prefix" class="form-label">Object Key Prefix (optional)</label>
+                            <input id="r2_path_prefix" type="text" name="path_prefix" x-model="pathPrefix"
+                                   value="{{ old('path_prefix', $r2Config['path_prefix']) }}"
+                                   class="form-input font-mono text-[13px]" placeholder="e.g. prod">
+                            <x-ui.field-error field="path_prefix" />
                         </div>
                     </div>
 
-                    <div class="space-y-2.5">
-                        <label class="flex items-start gap-2.5 p-3 rounded-[10px] bg-white border border-[#E4E4E7] cursor-pointer">
-                            <input type="hidden" name="block_on_quota_exceeded" value="0">
-                            <input type="checkbox"
-                                   name="block_on_quota_exceeded"
-                                   value="1"
-                                   x-model="blockOnQuotaExceeded"
-                                   class="mt-0.5 w-4 h-4 accent-[#111114] shrink-0">
-                            <span class="text-[12px] text-[#52525B]">
-                                <strong class="text-[#111114] block">Block new uploads once R2 storage cap is reached</strong>
-                                Stops uploads with a clear alert instead of overflowing past 10 GB into paid Cloudflare storage overages.
-                            </span>
-                        </label>
-
-                        <label class="flex items-start gap-2.5 p-3 rounded-[10px] bg-white border border-[#E4E4E7] cursor-pointer">
-                            <input type="hidden" name="auto_purge_published_media" value="0">
-                            <input type="checkbox"
-                                   name="auto_purge_published_media"
-                                   value="1"
-                                   x-model="autoPurgePublishedMedia"
-                                   class="mt-0.5 w-4 h-4 accent-[#111114] shrink-0">
-                            <span class="text-[12px] text-[#52525B]">
-                                <strong class="text-[#111114] block">Auto-delete social post media from R2 after publishing</strong>
-                                Removes R2 binary files once all target social channels succeed (files used by Website CMS, Blogs, Portfolio, Videos, drafts, queued, or failed posts are protected).
-                            </span>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- Live Connection Probe Feedback -->
-                <div x-show="testResult !== null"
-                     x-cloak
-                     class="p-3.5 rounded-[10px] border text-[13px]"
-                     :class="testResult && testResult.success ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#14532D]' : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'">
-                    <p class="font-medium" x-text="testResult ? testResult.message : ''"></p>
-                </div>
-
-                <div class="pt-3 border-t border-[#E4E4E7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <button type="button"
-                            @click="runConnectionTest()"
-                            :disabled="testing"
-                            class="btn-base btn-secondary btn-mobile-touch">
-                        <i data-lucide="plug-zap" class="w-4 h-4"></i>
-                        <span x-text="testing ? 'Testing R2 bucket...' : 'Test R2 connection'"></span>
-                    </button>
-
-                    <button type="submit" class="btn-base btn-primary btn-mobile-touch">
-                        <i data-lucide="save" class="w-4 h-4"></i>
-                        <span>Save R2 settings</span>
-                    </button>
-                </div>
-            </form>
-        </div>
-
-        <!-- Right 5 Cols: Local-to-R2 Migration + Cloudflare Setup Guide -->
-        <div class="xl:col-span-5 space-y-5">
-
-            <!-- Migration Tool Card -->
-            <div class="hub-card p-5 sm:p-6 space-y-4">
-                <div class="flex items-start justify-between gap-3">
                     <div>
-                        <h3 class="text-[16px] font-semibold text-[#111114]">Migrate local files to R2</h3>
-                        <p class="text-[12px] text-[#52525B] mt-0.5">Transfer existing images, videos, and thumbnails from local server disk to your Cloudflare R2 bucket.</p>
+                        <label for="r2_access_key_id" class="form-label">R2 Access Key ID</label>
+                        <input id="r2_access_key_id" type="text" name="access_key_id" x-model="accessKeyId"
+                               value="{{ old('access_key_id', $r2Config['access_key_id']) }}"
+                               class="form-input font-mono text-[13px]" placeholder="Paste Access Key ID">
+                        <x-ui.field-error field="access_key_id" />
                     </div>
-                    <span class="px-2.5 py-1 rounded-[8px] bg-[#F4F4F5] text-[12px] font-semibold text-[#111114] tabular-nums shrink-0">
-                        {{ $localAssetsCount }} pending
-                    </span>
-                </div>
 
-                <form action="{{ route('settings.storage.migrate') }}" method="POST" class="space-y-4" data-single-submit>
-                    @csrf
-                    <label class="flex items-start gap-2.5 p-3 rounded-[10px] bg-[#F4F4F5] border border-[#E4E4E7] text-[12px] text-[#52525B] cursor-pointer">
-                        <input type="checkbox" name="delete_local_after_transfer" value="1" class="mt-0.5 w-4 h-4 accent-[#111114]">
-                        <span>
-                            <strong class="text-[#111114] block">Free Hostinger / local disk space after transfer</strong>
-                            Delete the local file only after R2 verifies the object was uploaded successfully.
-                        </span>
-                    </label>
+                    <div>
+                        <x-ui.password-input
+                            id="r2_secret_access_key"
+                            name="secret_access_key"
+                            label="R2 Secret Access Key"
+                            autocomplete="new-password"
+                            x-model="secretAccessKey"
+                            :hint="$hasSecret ? 'Encrypted secret stored. Leave blank to keep.' : 'Paste Secret Access Key shown once in Cloudflare R2.'"
+                            :placeholder="$hasSecret ? '•••••••••••••••• (stored)' : 'Enter Secret Access Key'" />
 
-                    <button type="submit"
-                            @if(!$isConfigured || $localAssetsCount === 0) disabled @endif
-                            class="btn-base btn-dark btn-mobile-touch w-full disabled:opacity-50 disabled:cursor-not-allowed">
-                        <i data-lucide="upload-cloud" class="w-4 h-4"></i>
-                        <span>
-                            @if(!$isConfigured)
-                                Configure & save R2 credentials first
-                            @elseif($localAssetsCount === 0)
-                                All tracked assets already on R2
-                            @else
-                                Migrate {{ $localAssetsCount }} local asset(s) to R2
-                            @endif
-                        </span>
-                    </button>
+                        @if($hasSecret)
+                            <x-ui.checkbox name="clear_secret_access_key" value="1" size="sm" wrapper-class="mt-2.5">
+                                <span class="text-[12px] font-medium text-[#D92D20] dark:text-[#F87171]">Remove stored secret key</span>
+                            </x-ui.checkbox>
+                        @endif
+                    </div>
+
+                    <!-- Quota Shield & Cleanup Rules -->
+                    <div class="pt-4 border-t border-[#E5E7F0] dark:border-[#26262C] space-y-4">
+                        <div>
+                            <h3 class="text-[14px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Quota shield &amp; post-publish cleanup</h3>
+                            <p class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5] mt-0.5">Protect R2 free-tier limits while preserving Blogs, Portfolio, Videos, and active jobs.</p>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div class="space-y-2">
+                                <label for="r2_quota_gb" class="form-label">Storage Cap (GB)</label>
+                                <input id="r2_quota_gb" type="number" step="0.1" min="0.1" max="5000" name="quota_gb" x-model="quotaGb"
+                                       value="{{ old('quota_gb', $r2Config['quota_gb'] ?? 10) }}" class="form-input font-mono text-[13px]">
+                                <div class="flex flex-wrap gap-1.5">
+                                    @foreach([10 => '10 GB Free', 50 => '50 GB', 100 => '100 GB', 500 => '500 GB'] as $qVal => $qLabel)
+                                        <button type="button" @click="quotaGb = {{ $qVal }}" class="px-2 py-0.5 rounded-[5px] text-[11px] font-medium border transition-colors cursor-pointer" :class="Number(quotaGb) === {{ $qVal }} ? 'bg-primary-soft text-primary-ink dark:text-primary-dark-text border-primary-border' : 'bg-[#F7F8FC] dark:bg-[#11131B] text-[#5D6078] dark:text-[#A1A1B5] border-[#E5E7F0] dark:border-[#26262C]'">{{ $qLabel }}</button>
+                                    @endforeach
+                                </div>
+                                <x-ui.field-error field="quota_gb" />
+                            </div>
+
+                            <div>
+                                <label for="r2_auto_purge_delay_hours" class="form-label">Wait Hours Before Purge</label>
+                                <input id="r2_auto_purge_delay_hours" type="number" min="0" max="720" name="auto_purge_delay_hours" x-model="autoPurgeDelayHours"
+                                       value="{{ old('auto_purge_delay_hours', $r2Config['auto_purge_delay_hours'] ?? 0) }}" class="form-input font-mono text-[13px]">
+                                <x-ui.field-error field="auto_purge_delay_hours" />
+                            </div>
+                        </div>
+
+                        <div class="space-y-2.5">
+                            <label class="flex items-start justify-between gap-3 p-3.5 rounded-[8px] bg-[#F9F9FE] dark:bg-[#121216] border border-[#E5E7F0] dark:border-[#26262C] cursor-pointer">
+                                <span class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5]">
+                                    <span class="text-[#1D1E2C] dark:text-[#F4F5FF] font-semibold block">Block new uploads when storage cap is reached</span>
+                                    Stops uploads cleanly before exceeding your configured GB cap.
+                                </span>
+                                <input type="hidden" name="block_on_quota_exceeded" value="0">
+                                <span class="relative inline-flex items-center shrink-0 mt-0.5">
+                                    <input type="checkbox" name="block_on_quota_exceeded" value="1" x-model="blockOnQuotaExceeded" class="peer sr-only">
+                                    <span class="w-9 h-5 rounded-full bg-[#D1D5DB] dark:bg-[#26262C] peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>
+                                </span>
+                            </label>
+
+                            <label class="flex items-start justify-between gap-3 p-3.5 rounded-[8px] bg-[#F9F9FE] dark:bg-[#121216] border border-[#E5E7F0] dark:border-[#26262C] cursor-pointer">
+                                <span class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5]">
+                                    <span class="text-[#1D1E2C] dark:text-[#F4F5FF] font-semibold block">Auto-delete social binaries after final publish</span>
+                                    Website CMS, Blogs, Portfolio, Videos, drafts, and failed jobs remain protected.
+                                </span>
+                                <input type="hidden" name="auto_purge_published_media" value="0">
+                                <span class="relative inline-flex items-center shrink-0 mt-0.5">
+                                    <input type="checkbox" name="auto_purge_published_media" value="1" x-model="autoPurgePublishedMedia" class="peer sr-only">
+                                    <span class="w-9 h-5 rounded-full bg-[#D1D5DB] dark:bg-[#26262C] peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Connection Probe Output -->
+                    <div x-show="testResult !== null" x-cloak
+                         class="p-3.5 rounded-[8px] border text-[13px] font-medium"
+                         :class="testResult && testResult.success ? 'bg-[#ECFDF5] dark:bg-[#06281D] border-[#A7F3D0] dark:border-[#0E4A35] text-[#00865A] dark:text-[#34D399]' : 'bg-[#FEF3F2] dark:bg-[#2C0B0E] border-[#FECACA] dark:border-[#4F1519] text-[#D92D20] dark:text-[#F87171]'">
+                        <p x-text="testResult ? testResult.message : ''"></p>
+                    </div>
+
+                    <div class="pt-3 border-t border-[#E5E7F0] dark:border-[#26262C] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <button type="button" @click="runConnectionTest()" :disabled="testing" class="btn-base btn-secondary">
+                            <x-ui.icon name="plug-zap" class="w-4 h-4" />
+                            <span x-text="testing ? 'Testing bucket...' : 'Test R2 connection'"></span>
+                        </button>
+
+                        <x-ui.progress-button label="Save R2 configuration" icon="save" variant="primary" />
+                    </div>
                 </form>
             </div>
 
-            <!-- Setup Instructions Card -->
-            <div class="hub-card p-5 sm:p-6 space-y-3.5 text-[13px] text-[#52525B]">
-                <h3 class="text-[15px] font-semibold text-[#111114] flex items-center gap-2">
-                    <i data-lucide="book-open" class="w-4 h-4"></i>
-                    <span>How to get your Cloudflare R2 credentials</span>
-                </h3>
-                <ol class="list-decimal pl-5 space-y-2 leading-relaxed">
-                    <li>Log in to <strong class="text-[#111114]">dash.cloudflare.com</strong> &rarr; open <strong class="text-[#111114]">R2 Object Storage</strong>.</li>
-                    <li>Click <strong class="text-[#111114]">Create bucket</strong> (e.g. <code class="text-[11px] bg-[#F4F4F5] px-1 py-0.5 rounded">fmmedia-assets</code>).</li>
-                    <li>Inside the bucket &rarr; <strong class="text-[#111114]">Settings &rarr; Public Access</strong>, attach a custom domain (recommended, e.g. <code class="text-[11px] bg-[#F4F4F5] px-1 py-0.5 rounded">https://media.fmmedia.in</code>) or enable the <code class="text-[11px] bg-[#F4F4F5] px-1 py-0.5 rounded">r2.dev</code> subdomain, and paste it into <strong class="text-[#111114]">Public Bucket / CDN Base URL</strong>.</li>
-                    <li>Return to <strong class="text-[#111114]">R2 Overview &rarr; Manage R2 API Tokens &rarr; Create API token</strong> with <strong class="text-[#111114]">Object Read & Write</strong> permission scoped to your bucket, then copy the <strong class="text-[#111114]">Access Key ID</strong> and <strong class="text-[#111114]">Secret Access Key</strong>.</li>
-                    <li>Add a <strong class="text-[#111114]">CORS Policy</strong> on the bucket allowing <code class="text-[11px] bg-[#F4F4F5] px-1 py-0.5 rounded">GET, HEAD</code> from your website origin so HTML5 video scrubbing and thumbnails load cleanly.</li>
-                </ol>
+            <!-- Right 5 Cols: Migration & Setup Guide -->
+            <div class="xl:col-span-5 space-y-5">
+                <div class="hub-card p-5 sm:p-6 space-y-4">
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <h2 class="text-[15.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Migrate local files to R2</h2>
+                            <p class="text-[12px] text-[#5D6078] dark:text-[#A1A1B5] mt-0.5">Transfer existing images and videos to Cloudflare object storage.</p>
+                        </div>
+                        <span class="px-2.5 py-0.5 rounded-[6px] bg-primary-soft text-primary-ink dark:text-primary-dark-text border border-primary-border text-[12px] font-medium tabular-nums shrink-0">
+                            {{ $localAssetsCount }} pending
+                        </span>
+                    </div>
+
+                    <form action="{{ route('settings.storage.migrate') }}" method="POST" class="space-y-4" data-single-submit>
+                        @csrf
+                        <label class="flex items-start justify-between gap-3 p-3.5 rounded-[8px] bg-[#F9F9FE] dark:bg-[#121216] border border-[#E5E7F0] dark:border-[#26262C] text-[12px] text-[#5D6078] dark:text-[#A1A1B5] cursor-pointer">
+                            <span>
+                                <span class="text-[#1D1E2C] dark:text-[#F4F5FF] font-semibold block">Clean up local copies after transfer</span>
+                                Deletes the local file only after R2 confirms successful write verification.
+                            </span>
+                            <span class="relative inline-flex items-center shrink-0 mt-0.5">
+                                <input type="checkbox" name="delete_local_after_transfer" value="1" class="peer sr-only">
+                                <span class="w-9 h-5 rounded-full bg-[#D1D5DB] dark:bg-[#26262C] peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>
+                            </span>
+                        </label>
+
+                        <button type="submit"
+                                @if(!$isConfigured || $localAssetsCount === 0) disabled @endif
+                                class="btn-base btn-soft w-full disabled:opacity-50 disabled:cursor-not-allowed">
+                            <x-ui.icon name="upload-cloud" class="w-4 h-4" />
+                            <span>
+                                @if(!$isConfigured)
+                                    Configure &amp; save R2 credentials first
+                                @elseif($localAssetsCount === 0)
+                                    All assets already stored on R2
+                                @else
+                                    Migrate {{ $localAssetsCount }} asset(s) to R2
+                                @endif
+                            </span>
+                        </button>
+                    </form>
+                </div>
+
+                <div class="hub-card p-5 sm:p-6 space-y-3.5 text-[13px] text-[#5D6078] dark:text-[#A1A1B5]">
+                    <h2 class="text-[14.5px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF] flex items-center gap-2">
+                        <x-ui.icon name="book-open" class="w-4 h-4 text-primary-ink dark:text-primary-dark-text" />
+                        <span>Cloudflare R2 quick setup</span>
+                    </h2>
+                    <ol class="list-decimal pl-5 space-y-2 leading-relaxed">
+                        <li>Open <span class="font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">dash.cloudflare.com &gt; R2 Object Storage</span> and create a bucket.</li>
+                        <li>Attach a custom CDN domain or enable <code class="px-1.5 py-0.5 rounded bg-[#F7F8FC] dark:bg-[#11131B] border border-[#E5E7F0] dark:border-[#26262C] font-mono text-[11px]">r2.dev</code> under Bucket Settings and paste it into <span class="font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Public Bucket URL</span>.</li>
+                        <li>Create an API token with <span class="font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Object Read &amp; Write</span> scoped to your bucket and paste its Access Key ID &amp; Secret.</li>
+                        <li>Allow <code class="px-1.5 py-0.5 rounded bg-[#F7F8FC] dark:bg-[#11131B] border border-[#E5E7F0] dark:border-[#26262C] font-mono text-[11px]">GET, HEAD</code> in your bucket CORS policy so video scrubbing works cleanly.</li>
+                    </ol>
+                    <div class="pt-2 border-t border-[#E5E7F0] dark:border-[#26262C] space-y-2" x-data="copyTextBtn({ message: 'CORS policy JSON copied.' })">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[12px] font-semibold text-[#1D1E2C] dark:text-[#F4F5FF]">Bucket CORS JSON snippet</span>
+                            <button type="button"
+                                    @click="copy($refs.corsSnippet.textContent.trim())"
+                                    class="btn-base btn-secondary btn-sm">
+                                <x-ui.icon name="check" class="w-3.5 h-3.5 text-[#00865A]" x-show="copied" x-cloak />
+                                <x-ui.icon name="copy" class="w-3.5 h-3.5" x-show="!copied" />
+                                <span x-text="copied ? 'Copied' : 'Copy JSON'"></span>
+                            </button>
+                        </div>
+                        <pre x-ref="corsSnippet" class="p-3 rounded-[8px] bg-[#F7F8FC] dark:bg-[#11131B] border border-[#E5E7F0] dark:border-[#26262C] font-mono text-[11px] text-[#1D1E2C] dark:text-[#E4E6F2] overflow-x-auto">[
+  {
+    "AllowedOrigins": ["{{ url('/') }}"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "MaxAgeSeconds": 86400
+  }
+]</pre>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -448,14 +374,10 @@
                     const payload = await response.json();
                     if (payload.success && payload.usage) {
                         this.usage = payload.usage;
-                        if (window.AppToast) {
-                            window.AppToast.success('Live Cloudflare R2 usage synced cleanly.');
-                        }
+                        window.AppToast?.show('Live Cloudflare R2 usage synced.', 'success');
                     }
                 } catch (err) {
-                    if (window.AppToast) {
-                        window.AppToast.error(err.message || 'Could not query live bucket stats.');
-                    }
+                    window.AppToast?.show(err.message || 'Could not query live bucket stats.', 'error');
                 } finally {
                     this.refreshingUsage = false;
                 }
@@ -489,8 +411,8 @@
                     const payload = await response.json();
                     this.testResult = payload;
 
-                    if (payload.success && window.AppToast) {
-                        window.AppToast.success(payload.message);
+                    if (payload.success) {
+                        window.AppToast?.show(payload.message, 'success');
                     }
                 } catch (err) {
                     this.testResult = {
@@ -500,7 +422,7 @@
                 } finally {
                     this.testing = false;
                 }
-            }
+            },
         };
     }
 </script>

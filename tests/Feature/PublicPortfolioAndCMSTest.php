@@ -3,12 +3,16 @@
 namespace Tests\Feature;
 
 use App\Models\BlogPost;
+use App\Models\ContentCategory;
 use App\Models\PortfolioProject;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Models\VideoShowcase;
+use App\Services\SiteContentManager;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -128,8 +132,8 @@ class PublicPortfolioAndCMSTest extends TestCase
         $this->actingAs($admin)
             ->get('/manage/site')
             ->assertStatus(200)
-            ->assertSee('Public Website CMS')
-            ->assertSee('Public Frontend Background Color')
+            ->assertSee('Website content CMS')
+            ->assertSee('Public showcase background tone')
             ->assertSee('site_bg_color');
 
         $heroFile = UploadedFile::fake()->image('hero-set.jpg', 1200, 900);
@@ -278,7 +282,7 @@ class PublicPortfolioAndCMSTest extends TestCase
         $project = PortfolioProject::where('slug', 'daily-news-flagship-briefing')->firstOrFail();
         $project->update(['cover_url' => 'http://localhost:8000/images/studio-hero.jpg']);
 
-        \App\Services\SiteContentManager::set('site_hero_image', 'http://localhost:8000/images/studio-hero.jpg', 'public_site');
+        SiteContentManager::set('site_hero_image', 'http://localhost:8000/images/studio-hero.jpg', 'public_site');
 
         $home = $this->get('/')->assertStatus(200);
         $home->assertDontSee('localhost:8000');
@@ -290,7 +294,7 @@ class PublicPortfolioAndCMSTest extends TestCase
     public function test_behind_the_creation_section_is_fully_admin_manageable(): void
     {
         $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->first();
-        $defaults = \App\Services\SiteContentManager::defaults();
+        $defaults = SiteContentManager::defaults();
 
         $basePayload = [
             'app_name' => 'Fmmedia',
@@ -423,7 +427,7 @@ class PublicPortfolioAndCMSTest extends TestCase
             ->assertStatus(200)
             ->assertSee('Original Show')
             ->assertSee('Explainer Reel')
-            ->assertSee('Or pick library video');
+            ->assertSee('Or Media Library video');
 
         // Public home, videos, and work modals use inline SVG close icons instead of unhydrated Lucide tags
         $home = $this->get('/')->assertStatus(200);
@@ -446,7 +450,7 @@ class PublicPortfolioAndCMSTest extends TestCase
         Storage::fake('public');
 
         $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
-        $category = \App\Models\ContentCategory::firstOrFail();
+        $category = ContentCategory::firstOrFail();
 
         $cover = UploadedFile::fake()->image('kashmir-cover.jpg', 1600, 900);
         $companionVideo = UploadedFile::fake()->create('field-brief.mp4', 1024, 'video/mp4');
@@ -584,9 +588,9 @@ class PublicPortfolioAndCMSTest extends TestCase
         // Admin renders CMS & tests live preview endpoint with token interpolation and XSS stripping
         $this->actingAs($admin)->get('/manage/legal')
             ->assertStatus(200)
-            ->assertSee('Legal & Compliance Pages CMS')
-            ->assertSee('Privacy Policy Editor')
-            ->assertSee('Terms & Conditions Editor');
+            ->assertSee('Legal & compliance CMS')
+            ->assertSee('Privacy Policy document')
+            ->assertSee('Terms & Conditions document');
 
         $previewRes = $this->actingAs($admin)->postJson('/manage/legal/preview', [
             'body' => '<h2>1. Compliance Test</h2><p>Contact {{email}}</p><script>alert(1)</script>',
@@ -632,7 +636,7 @@ class PublicPortfolioAndCMSTest extends TestCase
             ->assertDontSee('onerror=', false)
             ->assertDontSee('javascript:alert(1)', false);
 
-        $savedBody = (string) \App\Models\SystemSetting::get('legal_privacy_body', '');
+        $savedBody = (string) SystemSetting::get('legal_privacy_body', '');
         $this->assertStringNotContainsString('<script', $savedBody);
         $this->assertStringNotContainsString('onerror=', $savedBody);
 
@@ -666,5 +670,165 @@ class PublicPortfolioAndCMSTest extends TestCase
         $this->get('/terms-and-conditions')
             ->assertStatus(200)
             ->assertSee('Terms & Conditions');
+    }
+
+    public function test_editorial_blog_studio_modular_sections_customization_and_grammar_check(): void
+    {
+        $this->postJson('/manage/blogs/grammar-check', ['text' => 'Sample text.'])->assertStatus(401);
+
+        $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
+
+        // /manage/blogs/create renders studio tabs, section builder, and spelling/grammar studio
+        $this->actingAs($admin)->get('/manage/blogs/create')
+            ->assertStatus(200)
+            ->assertSee('Write Story')
+            ->assertSee('Modular Sections')
+            ->assertSee('Spelling & Grammar')
+            ->assertSee('SEO & Layout')
+            ->assertSee('Deep cloud check')
+            ->assertSee('Google search snippet preview');
+
+        $sectionsPayload = [
+            [
+                'id' => 'sec-takeaways',
+                'type' => 'key_takeaways',
+                'title' => 'Executive Takeaways',
+                'placement' => 'before_body',
+                'enabled' => true,
+                'items' => ['Solar capacity grew 42% YoY.', 'Battery dispatch eliminated evening blackouts.'],
+            ],
+            [
+                'id' => 'sec-metrics',
+                'type' => 'metrics_grid',
+                'title' => 'Grid Numbers',
+                'placement' => 'after_body',
+                'enabled' => true,
+                'items' => [['value' => '42%', 'label' => 'Capacity Growth', 'note' => 'FY26 telemetry']],
+            ],
+            [
+                'id' => 'sec-timeline',
+                'type' => 'timeline',
+                'title' => 'Project Rollout',
+                'placement' => 'after_body',
+                'enabled' => true,
+                'items' => [['date' => 'Jan 2026', 'title' => 'Feeder Commissioned', 'description' => 'All 12 substations synced cleanly.']],
+            ],
+            [
+                'id' => 'sec-faq',
+                'type' => 'faq',
+                'title' => 'Reader FAQ',
+                'placement' => 'after_body',
+                'enabled' => true,
+                'items' => [['question' => 'Who maintains the microgrids?', 'answer' => 'Local municipal cooperatives operate each feeder.']],
+            ],
+            [
+                'id' => 'sec-cta-unsafe',
+                'type' => 'cta_banner',
+                'title' => 'Action Banner',
+                'placement' => 'after_body',
+                'enabled' => true,
+                'description' => 'Read our companion briefing.',
+                'button_label' => 'Watch Dispatch',
+                'button_url' => 'javascript:alert(1)',
+            ],
+            [
+                'id' => 'sec-disabled',
+                'type' => 'quote',
+                'title' => 'Hidden Section',
+                'placement' => 'after_body',
+                'enabled' => false,
+                'quote_text' => 'THIS HIDDEN SECTION MUST NOT RENDER ON PUBLIC PAGE.',
+            ],
+        ];
+
+        $this->actingAs($admin)->post('/manage/blogs', [
+            'editor_customization_mounted' => '1',
+            'article_settings_mounted' => '1',
+            'title' => 'Modular Newsroom Architecture Launch',
+            'slug' => 'custom-modular-newsroom-slug',
+            'subtitle' => 'Composable story blocks with strict sanitization.',
+            'body' => '<h2>Main Investigation</h2><div><div></div></div><p>Independent field teams audited every district substation.</p>',
+            'content_sections_json' => json_encode($sectionsPayload),
+            'tags_input' => 'HiddenTagSection, Microgrids',
+            'status' => 'published',
+            'show_toc' => '1',
+            'show_author_box' => '0',
+            'article_settings' => [
+                'show_hero_media' => '1',
+                'show_meta_bar' => '1',
+                'show_companion_video' => '1',
+                'show_gallery' => '0',
+                'show_tags' => '0',
+                'show_related_posts' => '0',
+                'show_share_bar' => '0',
+                'show_reading_progress' => '0',
+                'enable_dropcap' => '1',
+                'header_align' => 'center',
+                'canvas_width' => 'focused',
+                'spelling_locale' => 'en-IN',
+                'custom_byline' => 'Reported by Fmmedia Clean Energy Desk',
+                'canonical_url' => 'https://fmmedianetwork.com/blogs/canonical-source',
+            ],
+        ])->assertRedirect(route('manage.blogs.index'))->assertSessionHasNoErrors();
+
+        $post = BlogPost::where('slug', 'custom-modular-newsroom-slug')->firstOrFail();
+        $this->assertStringNotContainsString('<div><div></div></div>', $post->body);
+        $this->assertFalse($post->show_author_box);
+        $this->assertTrue($post->resolved_settings['enable_dropcap']);
+        $this->assertSame('center', $post->resolved_settings['header_align']);
+        $this->assertSame('focused', $post->resolved_settings['canvas_width']);
+        $this->assertFalse($post->resolved_settings['show_tags']);
+
+        $ctaSection = collect($post->resolved_sections)->firstWhere('id', 'sec-cta-unsafe');
+        $this->assertNull($ctaSection['button_url']);
+
+        // Public render shows enabled sections, drop-cap, canonical link, custom byline, and hides removed sections
+        $publicHtml = $this->get('/blogs/custom-modular-newsroom-slug')
+            ->assertStatus(200)
+            ->assertSee('Executive Takeaways')
+            ->assertSee('Solar capacity grew 42% YoY.')
+            ->assertSee('Capacity Growth')
+            ->assertSee('Feeder Commissioned')
+            ->assertSee('Who maintains the microgrids?')
+            ->assertSee('Reported by Fmmedia Clean Energy Desk')
+            ->assertSee('https://fmmedianetwork.com/blogs/canonical-source')
+            ->assertDontSee('THIS HIDDEN SECTION MUST NOT RENDER ON PUBLIC PAGE.')
+            ->assertDontSee('#HiddenTagSection')
+            ->assertDontSee('About the Correspondent')
+            ->assertDontSee('MORE FROM THE JOURNAL')
+            ->getContent();
+
+        $this->assertStringContainsString('blog-dropcap', $publicHtml);
+        $this->assertStringNotContainsString('javascript:alert(1)', $publicHtml);
+
+        // Removing all body & sections rejects empty article creation cleanly
+        $this->actingAs($admin)->post('/manage/blogs', [
+            'title' => 'Empty Story Should Fail Validation',
+            'body' => '',
+            'content_sections_json' => '[]',
+            'status' => 'draft',
+        ])->assertSessionHasErrors('body');
+
+        // Grammar check proxies/falls back safely when authenticated
+        Http::fake([
+            'https://api.languagetool.org/v2/check' => Http::response([
+                'matches' => [[
+                    'message' => 'Possible spelling mistake found.',
+                    'shortMessage' => 'Spelling mistake',
+                    'offset' => 0,
+                    'length' => 3,
+                    'context' => ['text' => 'Teh news desk.', 'offset' => 0, 'length' => 3],
+                    'replacements' => [['value' => 'The']],
+                    'rule' => ['category' => ['name' => 'Possible Typo'], 'issueType' => 'misspelling'],
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($admin)->postJson('/manage/blogs/grammar-check', [
+            'text' => 'Teh news desk.',
+            'language' => 'en-IN',
+        ])->assertStatus(200)
+            ->assertJsonPath('source', 'languagetool')
+            ->assertJsonPath('matches.0.replacements.0', 'The');
     }
 }

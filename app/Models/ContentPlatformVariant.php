@@ -12,6 +12,7 @@ class ContentPlatformVariant extends Model
 
     protected $fillable = [
         'content_id',
+        'social_account_id',
         'platform_slug',
         'custom_title',
         'custom_caption',
@@ -21,6 +22,7 @@ class ContentPlatformVariant extends Model
     ];
 
     protected $casts = [
+        'social_account_id' => 'integer',
         'media_ids' => 'array',
         'platform_settings' => 'array',
     ];
@@ -29,5 +31,9 @@ class ContentPlatformVariant extends Model
     {
         return $this->belongsTo(Content::class);
     }
-}
 
+    public function socialAccount(): BelongsTo
+    {
+        return $this->belongsTo(SocialAccount::class);
+    }
+}
