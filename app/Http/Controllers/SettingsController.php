@@ -20,6 +20,7 @@ use App\Models\SocialAccount;
 use App\Models\SocialPlatform;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\Social\MediaProcessor;
 use App\Services\Social\PublishingManager;
 use App\Services\Social\R2StorageManager;
 use App\Support\ShellCache;
@@ -1342,9 +1343,17 @@ class SettingsController extends Controller
         ];
 
         $storageLinkOk = is_link(public_path('storage')) || is_dir(public_path('storage'));
-        $ffmpegAvailable = ! empty(trim((string) @shell_exec(PHP_OS_FAMILY === 'Windows' ? 'where ffmpeg 2>NUL' : 'command -v ffmpeg 2>/dev/null')));
-        $diskFreeBytes = @disk_free_space(storage_path());
-        $diskTotalBytes = @disk_total_space(storage_path());
+        $ffmpegAvailable = app(MediaProcessor::class)->hasFfmpeg();
+        $disabledFunctions = array_map(
+            static fn (string $fn): string => strtolower(trim($fn)),
+            explode(',', (string) ini_get('disable_functions'))
+        );
+        $diskFreeBytes = (\function_exists('disk_free_space') && ! in_array('disk_free_space', $disabledFunctions, true))
+            ? @\disk_free_space(storage_path())
+            : false;
+        $diskTotalBytes = (\function_exists('disk_total_space') && ! in_array('disk_total_space', $disabledFunctions, true))
+            ? @\disk_total_space(storage_path())
+            : false;
         $diskFreeGb = is_numeric($diskFreeBytes) ? round($diskFreeBytes / 1073741824, 1) : null;
         $diskTotalGb = is_numeric($diskTotalBytes) ? round($diskTotalBytes / 1073741824, 1) : null;
 

@@ -11,15 +11,7 @@
     <p class="text-[13px] font-normal text-[#5D6078] dark:text-[#A1A1AA] mt-1">Enter your team credentials to continue.</p>
 </div>
 
-<form action="{{ route('login.post') }}" method="POST" class="space-y-4" data-single-submit
-      x-data="{
-        email: {{ \Illuminate\Support\Js::from(old('email', 'irfan.manzoor@fmmedia.in')) }},
-        password: 'Password123!',
-        fill(roleEmail) {
-            this.email = roleEmail;
-            this.password = 'Password123!';
-        }
-      }">
+<form action="{{ route('login.post') }}" method="POST" class="space-y-4" data-single-submit>
     @csrf
 
     <div>
@@ -27,7 +19,7 @@
         <input type="email"
                id="email"
                name="email"
-               x-model="email"
+               value="{{ old('email') }}"
                autocomplete="email"
                required
                autofocus
@@ -46,7 +38,6 @@
         <x-ui.password-input
             id="password"
             name="password"
-            xModel="password"
             autocomplete="current-password"
             :required="true"
             placeholder="Enter your password" />
@@ -60,27 +51,6 @@
         <button type="submit" class="btn-base btn-primary btn-lg w-full">
             <span>Sign in</span>
         </button>
-    </div>
-
-    <div class="pt-5 border-t border-[#E5E7F0] dark:border-[#1E1E24] space-y-2.5">
-        <span class="block text-[11px] font-medium uppercase tracking-[0.05em] text-[#5D6078] dark:text-[#A1A1AA] text-center">Quick role fill</span>
-        <div class="grid grid-cols-3 gap-2">
-            <button type="button" @click="fill('irfan.manzoor@fmmedia.in')"
-                    class="btn-base btn-sm border transition-colors cursor-pointer"
-                    :class="email === 'irfan.manzoor@fmmedia.in' ? 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text border-primary font-medium' : 'bg-[#F9F9FE] dark:bg-[#121215] text-[#1D1E2C] dark:text-[#F4F4F6] border-[#E5E7F0] dark:border-[#1E1E24] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D]'">
-                Super Admin
-            </button>
-            <button type="button" @click="fill('zeeshan.khan@fmmedia.in')"
-                    class="btn-base btn-sm border transition-colors cursor-pointer"
-                    :class="email === 'zeeshan.khan@fmmedia.in' ? 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text border-primary font-medium' : 'bg-[#F9F9FE] dark:bg-[#121215] text-[#1D1E2C] dark:text-[#F4F4F6] border-[#E5E7F0] dark:border-[#1E1E24] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D]'">
-                Admin
-            </button>
-            <button type="button" @click="fill('towseef.dar@fmmedia.in')"
-                    class="btn-base btn-sm border transition-colors cursor-pointer"
-                    :class="email === 'towseef.dar@fmmedia.in' ? 'bg-primary-soft dark:bg-primary/18 text-primary-ink dark:text-primary-dark-text border-primary font-medium' : 'bg-[#F9F9FE] dark:bg-[#121215] text-[#1D1E2C] dark:text-[#F4F4F6] border-[#E5E7F0] dark:border-[#1E1E24] hover:bg-[#F4F5FF] dark:hover:bg-[#18181D]'">
-                Creator
-            </button>
-        </div>
     </div>
 </form>
 @endsection

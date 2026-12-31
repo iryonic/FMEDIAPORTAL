@@ -34,7 +34,9 @@ class MediaProcessor
         }
 
         if (str_contains($configured, DIRECTORY_SEPARATOR) || str_contains($configured, '/')) {
-            $this->cachedBinary = is_file($configured) ? $configured : null;
+            $this->cachedBinary = (@is_file($configured) && (PHP_OS_FAMILY === 'Windows' || @is_executable($configured)))
+                ? $configured
+                : null;
 
             return $this->cachedBinary;
         }
@@ -53,7 +55,7 @@ class MediaProcessor
             }
             foreach ($candidates as $file) {
                 $full = $trimmedDir.DIRECTORY_SEPARATOR.$file;
-                if (is_file($full)) {
+                if (@is_file($full) && ($isWindows || @is_executable($full))) {
                     $this->cachedBinary = $full;
 
                     return $this->cachedBinary;
