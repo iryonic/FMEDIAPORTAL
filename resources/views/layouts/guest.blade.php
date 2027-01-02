@@ -30,84 +30,29 @@
 <body class="min-h-full bg-[#F4F5FF] dark:bg-black text-[#1D1E2C] dark:text-[#F4F4F6] antialiased flex flex-col justify-between px-4 py-6 sm:px-6 lg:px-8">
     @include('partials.icon-sprite')
 
-    <main class="flex-1 flex items-center justify-center w-full max-w-[960px] mx-auto my-auto">
-        <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+    <main class="flex-1 flex items-center justify-center w-full max-w-[980px] mx-auto my-auto">
+        <div class="w-full rounded-[20px] overflow-hidden bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] grid grid-cols-1 lg:grid-cols-12 shadow-[0_24px_64px_rgba(16,18,32,0.08)] dark:shadow-none">
 
-            <!-- Workspace Overview Panel (Desktop) -->
-            <section class="hidden lg:flex lg:col-span-6 rounded-[12px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] p-8 flex-col justify-between">
-                <div class="flex items-center justify-between gap-3">
-                    <a href="{{ route('public.home') }}" class="inline-flex items-center gap-2.5 rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35">
-                        <span class="w-9 h-9 rounded-[8px] bg-primary text-[var(--color-on-primary)] flex items-center justify-center">
+            <!-- Full-Bleed Architectural Artwork Panel (Desktop) -->
+            <section class="hidden lg:flex lg:col-span-6 relative min-h-[580px] bg-[#141724] overflow-hidden flex-col justify-between p-8">
+                <img src="{{ asset('images/signin-art.jpg') }}"
+                     alt=""
+                     aria-hidden="true"
+                     class="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none">
+                <div class="absolute inset-0 bg-gradient-to-b from-[#0D101A]/55 via-transparent to-[#0D101A]/75 pointer-events-none" aria-hidden="true"></div>
+
+                <div class="relative z-10 flex items-center justify-between gap-3">
+                    <a href="{{ route('public.home') }}" class="inline-flex items-center gap-2.5 rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+                        <span class="w-9 h-9 rounded-[9px] bg-white/15 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center">
                             <x-ui.icon name="sparkles" class="w-4 h-4" />
                         </span>
-                        <div>
-                            <span class="text-[16px] font-semibold tracking-[-0.015em] text-[#1D1E2C] dark:text-[#F4F4F6] block leading-none">{{ $siteName }}</span>
-                            <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block mt-1">Publishing Workspace</span>
-                        </div>
+                        <span class="text-[16px] font-semibold tracking-[-0.015em] text-white leading-none">{{ $siteName }}</span>
                     </a>
-
-                    <span class="inline-flex items-center px-2.5 py-1 rounded-[6px] bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text text-[12px] font-medium">
-                        hPanel Studio
-                    </span>
                 </div>
 
-                <!-- Structured workspace summary tiles -->
-                <div class="my-8 space-y-3">
-                    <div class="p-4 rounded-[10px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] space-y-3">
-                        <div class="flex items-center justify-between gap-2">
-                            <span class="inline-flex items-center gap-2 text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6]">
-                                <span class="w-6 h-6 rounded-[6px] bg-primary text-[var(--color-on-primary)] inline-flex items-center justify-center">
-                                    <x-ui.icon name="wand-2" class="w-3.5 h-3.5" />
-                                </span>
-                                <span>6-Step Content Studio</span>
-                            </span>
-                            <span class="px-2 py-0.5 rounded-[5px] bg-[#E8F7F0] dark:bg-[#052E1D] text-[#00865A] dark:text-[#34D399] text-[11.5px] font-medium">Multi-platform</span>
-                        </div>
-                        <div class="grid grid-cols-4 gap-2">
-                            <div class="p-2.5 rounded-[8px] bg-primary-soft dark:bg-primary/15 border border-primary-border dark:border-primary/35 text-center">
-                                <x-ui.icon name="image" class="w-4 h-4 text-primary-ink dark:text-primary-dark-text mx-auto" />
-                                <span class="text-[11px] font-medium text-primary-ink dark:text-primary-dark-text block mt-1">Image</span>
-                            </div>
-                            <div class="p-2.5 rounded-[8px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] text-center">
-                                <x-ui.icon name="video" class="w-4 h-4 text-[#5D6078] dark:text-[#A1A1AA] mx-auto" />
-                                <span class="text-[11px] font-medium text-[#5D6078] dark:text-[#A1A1AA] block mt-1">Video</span>
-                            </div>
-                            <div class="p-2.5 rounded-[8px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] text-center">
-                                <x-ui.icon name="smartphone" class="w-4 h-4 text-[#5D6078] dark:text-[#A1A1AA] mx-auto" />
-                                <span class="text-[11px] font-medium text-[#5D6078] dark:text-[#A1A1AA] block mt-1">Story</span>
-                            </div>
-                            <div class="p-2.5 rounded-[8px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] text-center">
-                                <x-ui.icon name="layers" class="w-4 h-4 text-[#5D6078] dark:text-[#A1A1AA] mx-auto" />
-                                <span class="text-[11px] font-medium text-[#5D6078] dark:text-[#A1A1AA] block mt-1">Carousel</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="grid grid-cols-2 gap-3">
-                        <div class="p-3.5 rounded-[10px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] flex items-center gap-3">
-                            <span class="w-8 h-8 rounded-[8px] bg-[#FEF4E6] dark:bg-amber-500/15 text-[#B45309] dark:text-amber-300 inline-flex items-center justify-center shrink-0">
-                                <x-ui.icon name="calendar-clock" class="w-4 h-4" />
-                            </span>
-                            <div class="min-w-0">
-                                <span class="text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] block truncate">Queue &amp; Calendar</span>
-                                <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block truncate">Per-channel scheduling</span>
-                            </div>
-                        </div>
-                        <div class="p-3.5 rounded-[10px] bg-[#F9F9FE] dark:bg-[#121215] border border-[#E5E7F0] dark:border-[#1E1E24] flex items-center gap-3">
-                            <span class="w-8 h-8 rounded-[8px] bg-[#E8F7F0] dark:bg-[#052E1D] text-[#00865A] dark:text-[#34D399] inline-flex items-center justify-center shrink-0">
-                                <x-ui.icon name="check-circle-2" class="w-4 h-4" />
-                            </span>
-                            <div class="min-w-0">
-                                <span class="text-[12.5px] font-medium text-[#1D1E2C] dark:text-[#F4F4F6] block truncate">Role Approvals</span>
-                                <span class="text-[11.5px] font-normal text-[#5D6078] dark:text-[#A1A1AA] block truncate">Editorial sign-off</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex items-center justify-between gap-4 pt-4 border-t border-[#E5E7F0] dark:border-[#1E1E24]">
-                    <span class="text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">Create, schedule, approve and publish from one hub.</span>
-                    <a href="{{ route('public.home') }}" class="text-[12.5px] font-medium text-primary-ink dark:text-primary-dark-text hover:underline inline-flex items-center gap-1 shrink-0">
+                <div class="relative z-10 flex items-end justify-between gap-4 pt-6">
+                    <p class="text-[12.5px] font-normal text-white/80 leading-snug">Authorized team access.</p>
+                    <a href="{{ route('public.home') }}" class="text-[12.5px] font-medium text-white hover:text-white/85 inline-flex items-center gap-1 shrink-0 transition-colors">
                         <span>Public site</span>
                         <x-ui.icon name="external-link" class="w-3.5 h-3.5" />
                     </a>
@@ -115,7 +60,7 @@
             </section>
 
             <!-- Authentication Card -->
-            <section class="lg:col-span-6 rounded-[12px] bg-white dark:bg-[#0B0B0D] border border-[#E5E7F0] dark:border-[#1E1E24] p-6 sm:p-8 flex flex-col justify-center">
+            <section class="lg:col-span-6 p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
                 <!-- Compact mobile brand -->
                 <div class="lg:hidden flex items-center justify-between gap-3 pb-4 mb-5 border-b border-[#E5E7F0] dark:border-[#1E1E24]">
                     <a href="{{ route('public.home') }}" class="inline-flex items-center gap-2.5">
@@ -153,7 +98,7 @@
         </div>
     </main>
 
-    <footer class="w-full max-w-[960px] mx-auto pt-5 flex flex-wrap items-center justify-between gap-3 text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">
+    <footer class="w-full max-w-[980px] mx-auto pt-5 flex flex-wrap items-center justify-between gap-3 text-[12px] font-normal text-[#5D6078] dark:text-[#A1A1AA]">
         <span>&copy; {{ date('Y') }} {{ $siteName }}</span>
         <div class="flex items-center gap-4">
             <a href="{{ route('public.privacy') }}" class="hover:text-primary dark:hover:text-primary-dark-text transition-colors">Privacy Policy</a>

@@ -106,13 +106,7 @@
 
                 <!-- Left: Oversized Condensed Typography & Company Intro -->
                 <div class="lg:col-span-6 relative z-20 space-y-6 lg:pr-6">
-                    <div class="space-y-3">
-                        <div data-reveal="up" data-delay="40" class="flex items-center gap-3 text-[13px] font-semibold tracking-wide uppercase text-pub-on-bg/85">
-                            <span class="w-2.5 h-2.5 bg-pub-on-bg" aria-hidden="true"></span>
-                            <span>{{ $companyName }}</span>
-                        </div>
-                        <div data-reveal="line" data-delay="100" class="h-[2px] w-16 bg-pub-on-bg"></div>
-                    </div>
+                   
 
                     <h1 class="font-display text-[64px] sm:text-[96px] lg:text-[116px] xl:text-[138px] leading-[0.87] uppercase text-pub-on-bg">
                         <span class="reveal-mask" data-reveal="mask" data-delay="130">
