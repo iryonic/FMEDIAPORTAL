@@ -11,6 +11,22 @@
             break;
         }
     }
+
+    $navVis = $navVisibility ?? (auth()->check() ? \App\Support\AccessControl::effectiveNav(auth()->user()) : []);
+    $resolvedHasAnyNav = $hasAnyNav ?? (! empty($navSections) || ! empty($navVis['social.accounts']));
+    $resolvedMobileNav = $mobileBottomNav ?? (auth()->check()
+        ? \App\Support\AdminNav::mobileBottomItems(auth()->user(), (int) ($pendingCount ?? 0), (int) ($failedCount ?? 0), (int) ($unreadCount ?? 0), $navSections ?? null, $navVis)
+        : ['visible' => false, 'items' => [], 'show_more' => false, 'cols' => 0]);
+
+    $mobileColsMap = [
+        1 => 'grid-cols-1',
+        2 => 'grid-cols-2',
+        3 => 'grid-cols-3',
+        4 => 'grid-cols-4',
+        5 => 'grid-cols-5',
+    ];
+    $mobileGridColsClass = $mobileColsMap[$resolvedMobileNav['cols'] ?? 0] ?? 'grid-cols-5';
+    $hasCmdQuickJump = ! empty($navVis['content.create']) || ! empty($navVis['media.index']) || ! empty($navVis['calendar.index']) || ! empty($navVis['manage.blogs.index']) || ! empty($navVis['team.index']);
 @endphp
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}"
@@ -87,6 +103,8 @@
             :site-name="$siteName"
             :role-label="$roleLabel"
             :nav-sections="$navSections"
+            :nav-visibility="$navVis"
+            :has-any-nav="$resolvedHasAnyNav"
             :connected-channel-count="$connectedChannelCount"
             :total-channel-count="$totalChannelCount"
             :user="auth()->user()" />
@@ -100,6 +118,8 @@
                 :page-title="trim($__env->yieldContent('page_title', 'Dashboard'))"
                 :section-label="$activeSectionLabel"
                 :section-items="$activeSectionItems"
+                :nav-visibility="$navVis"
+                :has-any-nav="$resolvedHasAnyNav"
                 :failed-count="$failedCount"
                 :unread-count="$unreadCount"
                 :is-admin-or-super="$isAdminOrSuper"
@@ -164,83 +184,56 @@
             @endif
 
             <!-- PAGE WORKSPACE BODY -->
-            <main id="main-content" class="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6 pb-mobile-nav sh-page-enter">
+            <main id="main-content" class="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6 {{ !empty($resolvedMobileNav['visible']) ? 'pb-mobile-nav' : '' }} sh-page-enter">
                 @yield('content')
             </main>
         </div>
     </div>
 
-    <!-- MOBILE FIXED BOTTOM NAVIGATION BAR (5 Tabs) -->
-    <nav class="lg:hidden fixed inset-x-0 bottom-0 z-30 sh-mobile-bottom-nav safe-bottom" aria-label="Mobile quick navigation">
-        <div class="grid grid-cols-5 h-[64px] px-1.5 items-center">
-            @php $mobHome = request()->routeIs('dashboard'); @endphp
-            <a href="{{ route('dashboard') }}"
-               class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobHome ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
-                <span class="w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobHome ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
-                    <x-ui.icon name="layout-grid" size="md" />
-                </span>
-                <span>Home</span>
-            </a>
+    <!-- MOBILE FIXED BOTTOM NAVIGATION BAR (Permission-Synchronized) -->
+    @if(!empty($resolvedMobileNav['visible']))
+        <nav class="lg:hidden fixed inset-x-0 bottom-0 z-30 sh-mobile-bottom-nav safe-bottom" aria-label="Mobile quick navigation">
+            <div class="grid {{ $mobileGridColsClass }} h-[64px] px-1.5 items-center">
+                @foreach($resolvedMobileNav['items'] as $mobItem)
+                    @if(!empty($mobItem['is_cta']))
+                        <a href="{{ $mobItem['href'] }}"
+                           aria-label="Create content"
+                           class="flex flex-col items-center justify-center">
+                            <span class="w-11 h-11 rounded-[13px] bg-primary hover:bg-primary-hover active:scale-95 text-[var(--color-on-primary)] inline-flex items-center justify-center transition-all">
+                                <x-ui.icon name="plus" size="xl" stroke-width="2.2" />
+                            </span>
+                        </a>
+                    @else
+                        @php $mobActive = (bool) ($mobItem['active'] ?? false); @endphp
+                        <a href="{{ $mobItem['href'] }}"
+                           @if($mobActive) aria-current="page" @endif
+                           class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobActive ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
+                            <span class="relative w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobActive ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
+                                <x-ui.icon :name="$mobItem['icon']" size="md" />
+                                @if(!empty($mobItem['badge']))
+                                    <span class="absolute -top-0.5 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-semibold tabular-nums leading-none inline-flex items-center justify-center {{ ($mobItem['badge_tone'] ?? '') === 'danger' ? 'bg-[#D63151] text-white' : 'bg-primary text-[var(--color-on-primary)]' }}">
+                                        {{ $mobItem['badge'] > 99 ? '99+' : $mobItem['badge'] }}
+                                    </span>
+                                @endif
+                            </span>
+                            <span class="truncate max-w-[68px]">{{ $mobItem['label'] }}</span>
+                        </a>
+                    @endif
+                @endforeach
 
-            @php $mobContent = request()->routeIs('content.index', 'content.drafts', 'content.edit'); @endphp
-            <a href="{{ route('content.index') }}"
-               class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobContent ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
-                <span class="w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobContent ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
-                    <x-ui.icon name="file-text" size="md" />
-                </span>
-                <span>Content</span>
-            </a>
-
-            @can('content.create')
-                <a href="{{ route('content.create') }}"
-                   aria-label="Create content"
-                   class="flex flex-col items-center justify-center">
-                    <span class="w-11 h-11 rounded-[13px] bg-primary hover:bg-primary-hover active:scale-95 text-[var(--color-on-primary)] inline-flex items-center justify-center transition-all"
-                          >
-                        <x-ui.icon name="plus" size="xl" stroke-width="2.2" />
-                    </span>
-                </a>
-            @else
-                @php $mobMedia = request()->routeIs('media.*'); @endphp
-                <a href="{{ route('media.index') }}"
-                   class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobMedia ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
-                    <span class="w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobMedia ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
-                        <x-ui.icon name="images" size="md" />
-                    </span>
-                    <span>Media</span>
-                </a>
-            @endcan
-
-            @can('content.view')
-                @php $mobCal = request()->routeIs('calendar.*'); @endphp
-                <a href="{{ route('calendar.index') }}"
-                   class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobCal ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
-                    <span class="w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobCal ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
-                        <x-ui.icon name="calendar" size="md" />
-                    </span>
-                    <span>Calendar</span>
-                </a>
-            @else
-                @php $mobQueue = request()->routeIs('publishing.*'); @endphp
-                <a href="{{ route('publishing.queue') }}"
-                   class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors {{ $mobQueue ? 'text-primary-ink dark:text-primary-dark-text' : 'text-[#656982] dark:text-[#8E92A8]' }}">
-                    <span class="w-10 h-7 rounded-full inline-flex items-center justify-center transition-colors {{ $mobQueue ? 'bg-primary-soft dark:bg-primary/22' : '' }}">
-                        <x-ui.icon name="clock" size="md" />
-                    </span>
-                    <span>Queue</span>
-                </a>
-            @endcan
-
-            <button type="button"
-                    @click.prevent="mobileNavOpen = true"
-                    class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[#656982] dark:text-[#8E92A8] cursor-pointer">
-                <span class="w-10 h-7 rounded-full inline-flex items-center justify-center">
-                    <x-ui.icon name="menu" size="md" />
-                </span>
-                <span>More</span>
-            </button>
-        </div>
-    </nav>
+                @if(!empty($resolvedMobileNav['show_more']))
+                    <button type="button"
+                            @click.prevent="mobileNavOpen = true"
+                            class="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[#656982] dark:text-[#8E92A8] cursor-pointer">
+                        <span class="w-10 h-7 rounded-full inline-flex items-center justify-center">
+                            <x-ui.icon name="menu" size="md" />
+                        </span>
+                        <span>More</span>
+                    </button>
+                @endif
+            </div>
+        </nav>
+    @endif
 
     <!-- COMMAND SEARCH PALETTE (Ctrl+K) -->
     <template x-teleport="body">
@@ -273,35 +266,41 @@
                 <div class="max-h-[380px] overflow-y-auto thin-scrollbar p-2.5 space-y-3">
                     <template x-if="!searchQuery.trim()">
                         <div class="space-y-1">
-                            <p class="px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.06em] text-[#6C7086] dark:text-[#7C8094]">Quick jump</p>
-                            @can('content.create')
-                                <a href="{{ route('content.create') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
-                                    <span class="flex items-center gap-2.5"><x-ui.icon name="plus" size="sm" class="text-primary-ink dark:text-primary-dark-text" />Create post in Content Studio</span>
-                                    <span class="text-[11.5px] text-[#6C7086]">Create</span>
-                                </a>
-                            @endcan
-                            @can('media.view')
-                                <a href="{{ route('media.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
-                                    <span class="flex items-center gap-2.5"><x-ui.icon name="images" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Open Media Library</span>
-                                    <span class="text-[11.5px] text-[#6C7086]">Media</span>
-                                </a>
-                            @endcan
-                            <a href="{{ route('calendar.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
-                                <span class="flex items-center gap-2.5"><x-ui.icon name="calendar" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Content Calendar</span>
-                                <span class="text-[11.5px] text-[#6C7086]">Schedule</span>
-                            </a>
-                            @if($isAdminOrSuper)
-                                <a href="{{ route('manage.blogs.create') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
-                                    <span class="flex items-center gap-2.5"><x-ui.icon name="book-open" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Write Blog Article</span>
-                                    <span class="text-[11.5px] text-[#6C7086]">Website</span>
-                                </a>
+                            @if($hasCmdQuickJump)
+                                <p class="px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.06em] text-[#6C7086] dark:text-[#7C8094]">Quick jump</p>
+                                @if(!empty($navVis['content.create']))
+                                    <a href="{{ route('content.create') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
+                                        <span class="flex items-center gap-2.5"><x-ui.icon name="plus" size="sm" class="text-primary-ink dark:text-primary-dark-text" />Create post in Content Studio</span>
+                                        <span class="text-[11.5px] text-[#6C7086]">Create</span>
+                                    </a>
+                                @endif
+                                @if(!empty($navVis['media.index']))
+                                    <a href="{{ route('media.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
+                                        <span class="flex items-center gap-2.5"><x-ui.icon name="images" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Open Media Library</span>
+                                        <span class="text-[11.5px] text-[#6C7086]">Media</span>
+                                    </a>
+                                @endif
+                                @if(!empty($navVis['calendar.index']))
+                                    <a href="{{ route('calendar.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
+                                        <span class="flex items-center gap-2.5"><x-ui.icon name="calendar" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Content Calendar</span>
+                                        <span class="text-[11.5px] text-[#6C7086]">Schedule</span>
+                                    </a>
+                                @endif
+                                @if(!empty($navVis['manage.blogs.index']))
+                                    <a href="{{ route('manage.blogs.create') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
+                                        <span class="flex items-center gap-2.5"><x-ui.icon name="book-open" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Write Blog Article</span>
+                                        <span class="text-[11.5px] text-[#6C7086]">Website</span>
+                                    </a>
+                                @endif
+                                @if(!empty($navVis['team.index']))
+                                    <a href="{{ route('team.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
+                                        <span class="flex items-center gap-2.5"><x-ui.icon name="users" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Team &amp; Roles</span>
+                                        <span class="text-[11.5px] text-[#6C7086]">Access</span>
+                                    </a>
+                                @endif
+                            @else
+                                <p class="px-2.5 py-4 text-center text-[13px] text-[#5D6078] dark:text-[#A3A6B8]">No quick jumps available for your account.</p>
                             @endif
-                            @can('users.view')
-                                <a href="{{ route('team.index') }}" class="flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] font-medium text-[#1D1E2C] dark:text-[#F4F5FA] hover:bg-primary-soft dark:hover:bg-[#1B1C25] hover:text-primary dark:hover:text-primary-dark-text">
-                                    <span class="flex items-center gap-2.5"><x-ui.icon name="users" size="sm" class="text-[#5D6078] dark:text-[#A3A6B8]" />Team &amp; Roles</span>
-                                    <span class="text-[11.5px] text-[#6C7086]">Access</span>
-                                </a>
-                            @endcan
                         </div>
                     </template>
 
@@ -369,10 +368,12 @@
                         <span class="font-medium text-[#1D1E2C] dark:text-[#F4F5FA]">Close dialogs &amp; menus</span>
                         <kbd class="studio-kbd">Esc</kbd>
                     </div>
-                    <div class="flex items-center justify-between py-2.5">
-                        <span class="font-medium text-[#1D1E2C] dark:text-[#F4F5FA]">Account &amp; security</span>
-                        <a href="{{ route('settings.profile') }}" class="text-primary-ink dark:text-primary-dark-text font-medium hover:underline">Open settings</a>
-                    </div>
+                    @if(!empty($navVis['settings.profile']))
+                        <div class="flex items-center justify-between py-2.5">
+                            <span class="font-medium text-[#1D1E2C] dark:text-[#F4F5FA]">Account &amp; security</span>
+                            <a href="{{ route('settings.profile') }}" class="text-primary-ink dark:text-primary-dark-text font-medium hover:underline">Open settings</a>
+                        </div>
+                    @endif
                 </div>
             </div>
         </div>

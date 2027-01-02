@@ -160,4 +160,82 @@ class PermissionSetsTest extends TestCase
         $this->assertSame([], $post->content_sections ?? []);
         $this->assertSame('Allowed SEO Title', $post->seo_title);
     }
+
+    public function test_sidebar_drawer_and_mobile_bottom_nav_stay_synced_with_permissions_and_hide_when_empty(): void
+    {
+        $superAdmin = User::where('email', 'irfan.manzoor@fmmedia.in')->firstOrFail();
+        $creator = User::where('email', 'towseef.dar@fmmedia.in')->firstOrFail();
+        $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
+
+        // 1. Super Admin sees full 5-column mobile bottom bar and sidebar
+        $saHtml = $this->actingAs($superAdmin)->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('aria-label="Mobile quick navigation"', $saHtml);
+        $this->assertStringContainsString('grid-cols-5', $saHtml);
+        $this->assertStringContainsString('aria-label="Create content"', $saHtml);
+        $this->assertStringContainsString('<span>More</span>', $saHtml);
+        $this->assertStringContainsString('class="app-sidebar hidden lg:flex', $saHtml);
+
+        // 2. Partial user: ONLY Dashboard + Blogs allowed; stale nav_permissions=true MUST NOT leak revoked permissions
+        $allFalsePerms = array_fill_keys(AccessControl::allPermissionKeys(), false);
+        $allFalsePerms['cms.blogs'] = true;
+
+        $partialNav = array_fill_keys(AccessControl::allNavKeys(), false);
+        $partialNav['dashboard'] = true;
+        $partialNav['manage.blogs.index'] = true;
+        // Intentionally leave stale nav overrides ON for revoked permissions:
+        $partialNav['content.index'] = true;
+        $partialNav['content.create'] = true;
+        $partialNav['media.index'] = true;
+        $partialNav['social.accounts'] = true;
+
+        $creator->forceFill([
+            'permission_overrides' => $allFalsePerms,
+            'nav_permissions' => $partialNav,
+        ])->save();
+
+        $partialHtml = $this->actingAs($creator->fresh())->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('aria-label="Mobile quick navigation"', $partialHtml);
+        $this->assertStringContainsString('grid-cols-2', $partialHtml);
+        $this->assertStringNotContainsString('aria-label="Create content"', $partialHtml);
+        $this->assertStringNotContainsString('<span>Content</span>', $partialHtml);
+        $this->assertStringNotContainsString('<span>Calendar</span>', $partialHtml);
+        $this->assertStringNotContainsString('<span>More</span>', $partialHtml);
+        $this->assertStringNotContainsString('Publishing Queue', $partialHtml);
+        $this->assertStringNotContainsString('Media Library', $partialHtml);
+        $this->assertStringNotContainsString('Connected channels', $partialHtml);
+        $this->assertStringNotContainsString('Quick create options', $partialHtml);
+        $this->assertStringNotContainsString('title="Notifications"', $partialHtml);
+        $this->assertStringContainsString('Blogs', $partialHtml);
+        $this->assertStringContainsString('Website CMS', $partialHtml);
+
+        // Empty section headings must not render in desktop sidebar or mobile drawer
+        $this->assertStringNotContainsString('aria-controls="sh-acc-publishing"', $partialHtml);
+        $this->assertStringNotContainsString('aria-controls="sh-acc-channels_team"', $partialHtml);
+        $this->assertStringNotContainsString('aria-controls="sh-acc-admin"', $partialHtml);
+
+        // 3. Zero permissions + zero nav visibility: NO sidebar, NO mobile drawer, NO mobile bottom bar at all
+        $creator->forceFill([
+            'permission_overrides' => array_fill_keys(AccessControl::allPermissionKeys(), false),
+            'nav_permissions' => array_fill_keys(AccessControl::allNavKeys(), false),
+        ])->save();
+
+        $zeroHtml = $this->actingAs($creator->fresh())->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringNotContainsString('aria-label="Mobile quick navigation"', $zeroHtml);
+        $this->assertStringNotContainsString('class="app-sidebar hidden lg:flex', $zeroHtml);
+        $this->assertStringNotContainsString('aria-label="Mobile navigation drawer"', $zeroHtml);
+        $this->assertStringNotContainsString('aria-label="Open navigation menu"', $zeroHtml);
+        $this->assertStringNotContainsString('pb-mobile-nav', $zeroHtml);
+        $this->assertStringNotContainsString('Quick create options', $zeroHtml);
+        $this->assertStringNotContainsString('title="Notifications"', $zeroHtml);
+        $this->assertStringContainsString('title="Sign out"', $zeroHtml);
+
+        // 4. Admin with social.accounts hidden in nav_permissions must not see Channels footer widget
+        $adminNav = AccessControl::effectiveNav($admin);
+        $adminNav['social.accounts'] = false;
+        $admin->forceFill(['nav_permissions' => $adminNav])->save();
+
+        $adminHtml = $this->actingAs($admin->fresh())->get('/dashboard')->assertStatus(200)->getContent();
+        $this->assertStringNotContainsString('sh-channel-status', $adminHtml);
+        $this->assertStringNotContainsString('Connected channels', $adminHtml);
+    }
 }

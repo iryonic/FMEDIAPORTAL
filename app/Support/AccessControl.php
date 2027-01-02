@@ -323,6 +323,61 @@ class AccessControl
     }
 
     /**
+     * Authoritative role + functional permission gate for every sidebar, drawer,
+     * mobile bottom bar, and topbar navigation key (independent of nav_permissions overrides).
+     *
+     * @return array<string, bool>
+     */
+    public static function navPermissionsMap(User $user): array
+    {
+        $isSuper = $user->hasRole('Super Admin');
+        $isAdminOrSuper = $user->hasAnyRole(['Super Admin', 'Admin']);
+
+        if ($isSuper) {
+            return array_fill_keys(self::allNavKeys(), true);
+        }
+
+        $effPerms = self::effectivePermissions($user);
+        $canViewContent = (bool) ($effPerms['content.view'] ?? false);
+        $canCreateContent = (bool) ($effPerms['content.create'] ?? false);
+        $canPublishContent = (bool) ($effPerms['content.publish'] ?? false);
+        $canScheduleContent = (bool) ($effPerms['content.schedule'] ?? false);
+        $canAccessMedia = (bool) (($effPerms['media.upload'] ?? false) || ($effPerms['media.manage'] ?? false));
+
+        return [
+            'dashboard' => true,
+            'content.create' => $canCreateContent,
+            'calendar.index' => $canViewContent || $canScheduleContent,
+            'analytics.index' => (bool) ($effPerms['analytics.view'] ?? false),
+            'content.index' => $canViewContent,
+            'content.drafts' => $canViewContent,
+            'media.index' => $canAccessMedia,
+            'publishing.queue' => $canViewContent || $canPublishContent || $canScheduleContent,
+            'publishing.published' => $canViewContent || $canPublishContent || $canScheduleContent,
+            'publishing.failed' => $isAdminOrSuper && $canPublishContent,
+            'approvals.index' => (bool) ($effPerms['content.approve'] ?? false),
+            'social.accounts' => $isAdminOrSuper && (bool) ($effPerms['social_accounts.view'] ?? false),
+            'social.integrations' => false,
+            'team.index' => $isAdminOrSuper && (bool) ($effPerms['users.view'] ?? false),
+            'team.creators' => $isAdminOrSuper && (bool) ($effPerms['users.view'] ?? false),
+            'activity.index' => $isAdminOrSuper && (bool) ($effPerms['audit_logs.view'] ?? false),
+            'notifications.index' => true,
+            'manage.site.edit' => $isAdminOrSuper && (bool) ($effPerms['cms.site'] ?? false),
+            'manage.legal.edit' => $isAdminOrSuper && (bool) ($effPerms['cms.legal'] ?? false),
+            'manage.portfolio.index' => (bool) ($effPerms['cms.portfolio'] ?? false),
+            'manage.videos.index' => (bool) ($effPerms['cms.videos'] ?? false),
+            'manage.blogs.index' => (bool) ($effPerms['cms.blogs'] ?? false),
+            'settings.profile' => true,
+            'settings.content' => $isAdminOrSuper && (bool) ($effPerms['settings.content'] ?? false),
+            'settings.notifications' => $isAdminOrSuper && (bool) ($effPerms['settings.notifications'] ?? false),
+            'settings.general' => false,
+            'settings.integrations' => false,
+            'settings.storage' => false,
+            'settings.system' => false,
+        ];
+    }
+
+    /**
      * Resolve effective boolean visibility for every sidebar/mobile nav key.
      *
      * @return array<string, bool>
@@ -330,36 +385,8 @@ class AccessControl
     public static function effectiveNav(User $user): array
     {
         $isSuper = $user->hasRole('Super Admin');
-        $isAdmin = $user->hasRole('Admin');
+        $allowedMap = self::navPermissionsMap($user);
         $overrides = is_array($user->nav_permissions) ? $user->nav_permissions : [];
-        $effPerms = self::effectivePermissions($user);
-
-        $defaultNav = static function (string $key) use ($isSuper, $isAdmin, $effPerms): bool {
-            if ($isSuper) {
-                return true;
-            }
-
-            return match ($key) {
-                'dashboard', 'calendar.index', 'content.index', 'content.drafts', 'media.index',
-                'publishing.queue', 'publishing.published', 'notifications.index', 'settings.profile' => true,
-                'content.create' => $effPerms['content.create'] ?? false,
-                'analytics.index' => $effPerms['analytics.view'] ?? false,
-                'publishing.failed' => $effPerms['content.publish'] ?? false,
-                'approvals.index' => $effPerms['content.approve'] ?? false,
-                'social.accounts' => $effPerms['social_accounts.view'] ?? false,
-                'social.integrations' => ($effPerms['social_accounts.view'] ?? false) && ($effPerms['settings.manage'] ?? false),
-                'team.index', 'team.creators', 'activity.index' => $effPerms['users.view'] ?? false,
-                'manage.site.edit' => ($effPerms['cms.site'] ?? false) || $isAdmin,
-                'manage.legal.edit' => ($effPerms['cms.legal'] ?? false) || $isAdmin,
-                'manage.portfolio.index' => $effPerms['cms.portfolio'] ?? true,
-                'manage.videos.index' => $effPerms['cms.videos'] ?? true,
-                'manage.blogs.index' => $effPerms['cms.blogs'] ?? true,
-                'settings.content' => ($effPerms['settings.content'] ?? false) || $isAdmin,
-                'settings.notifications' => ($effPerms['settings.notifications'] ?? false) || $isAdmin,
-                'settings.general', 'settings.integrations', 'settings.storage', 'settings.system' => $effPerms['settings.manage'] ?? false,
-                default => false,
-            };
-        };
 
         $result = [];
         foreach (self::allNavKeys() as $key) {
@@ -368,25 +395,37 @@ class AccessControl
 
                 continue;
             }
+
+            if (! ($allowedMap[$key] ?? false)) {
+                $result[$key] = false;
+
+                continue;
+            }
+
             $result[$key] = array_key_exists($key, $overrides)
                 ? (bool) $overrides[$key]
-                : $defaultNav($key);
+                : true;
         }
 
         return $result;
     }
 
-    public static function canSeeNav(User $user, string $navKey, bool $defaultAllowed): bool
+    public static function canSeeNav(User $user, string $navKey, bool $allowedByPermission): bool
     {
         if ($user->hasRole('Super Admin')) {
             return true;
         }
+
+        if (! $allowedByPermission) {
+            return false;
+        }
+
         $overrides = is_array($user->nav_permissions) ? $user->nav_permissions : [];
         if (array_key_exists($navKey, $overrides)) {
             return (bool) $overrides[$navKey];
         }
 
-        return $defaultAllowed;
+        return true;
     }
 
     /**

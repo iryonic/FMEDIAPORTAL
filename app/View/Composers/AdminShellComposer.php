@@ -4,6 +4,7 @@ namespace App\View\Composers;
 
 use App\Models\Content;
 use App\Services\SiteContentManager;
+use App\Support\AccessControl;
 use App\Support\AdminNav;
 use App\Support\ShellCache;
 use Illuminate\Support\Facades\Auth;
@@ -37,7 +38,11 @@ class AdminShellComposer
         $connectedChannelCount = $counts['connected_channels'];
         $totalChannelCount = $counts['total_channels'];
         $roleLabel = $user->getRoleNames()->first() ?? 'Member';
-        $navSections = AdminNav::sections($user, $pendingCount, $failedCount, $unreadCount);
+        $navVisibility = AccessControl::effectiveNav($user);
+        $navVisibility['team.permissions'] = $isSuperAdmin;
+        $navSections = AdminNav::sections($user, $pendingCount, $failedCount, $unreadCount, $navVisibility);
+        $mobileBottomNav = AdminNav::mobileBottomItems($user, $pendingCount, $failedCount, $unreadCount, $navSections, $navVisibility);
+        $hasAnyNav = ! empty($navSections) || ! empty($navVisibility['social.accounts']);
 
         $view->with([
             'siteData' => $siteData,
@@ -51,7 +56,10 @@ class AdminShellComposer
             'connectedChannelCount' => $connectedChannelCount,
             'totalChannelCount' => $totalChannelCount,
             'roleLabel' => $roleLabel,
+            'navVisibility' => $navVisibility,
             'navSections' => $navSections,
+            'mobileBottomNav' => $mobileBottomNav,
+            'hasAnyNav' => $hasAnyNav,
         ]);
     }
 }

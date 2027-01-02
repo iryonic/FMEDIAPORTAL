@@ -2,23 +2,38 @@
 
 namespace App\Support;
 
-use App\Models\Content;
 use App\Models\User;
 
 class AdminNav
 {
+    public static function canSee(User $user, string $navKey): bool
+    {
+        if ($user->hasRole('Super Admin')) {
+            return true;
+        }
+
+        if ($navKey === 'team.permissions') {
+            return false;
+        }
+
+        $allowedMap = AccessControl::navPermissionsMap($user);
+
+        return AccessControl::canSeeNav($user, $navKey, (bool) ($allowedMap[$navKey] ?? false));
+    }
+
     /**
      * Build the single-source-of-truth navigation sections shared by desktop sidebar and mobile drawer.
      *
+     * @param  array<string, bool>|null  $visibility
      * @return array<int, array<string, mixed>>
      */
-    public static function sections(User $user, int $pendingCount, int $failedCount, int $unreadCount): array
+    public static function sections(User $user, int $pendingCount, int $failedCount, int $unreadCount, ?array $visibility = null): array
     {
         $isSuperAdmin = $user->hasRole('Super Admin');
-        $isAdminOrSuper = $user->hasAnyRole(['Super Admin', 'Admin']);
+        $visibility ??= AccessControl::effectiveNav($user);
 
         $coreItems = array_values(array_filter([
-            AccessControl::canSeeNav($user, 'dashboard', true) ? [
+            ! empty($visibility['dashboard']) ? [
                 'route' => 'dashboard',
                 'href' => route('dashboard'),
                 'label' => 'Dashboard',
@@ -26,7 +41,7 @@ class AdminNav
                 'icon' => 'layout-grid',
                 'active' => request()->routeIs('dashboard'),
             ] : null,
-            AccessControl::canSeeNav($user, 'content.create', $user->can('content.create')) ? [
+            ! empty($visibility['content.create']) ? [
                 'route' => 'content.create',
                 'href' => route('content.create'),
                 'label' => 'Content Studio',
@@ -34,7 +49,7 @@ class AdminNav
                 'icon' => 'wand-2',
                 'active' => request()->routeIs('content.create'),
             ] : null,
-            AccessControl::canSeeNav($user, 'calendar.index', true) ? [
+            ! empty($visibility['calendar.index']) ? [
                 'route' => 'calendar.index',
                 'href' => route('calendar.index'),
                 'label' => 'Calendar',
@@ -42,7 +57,7 @@ class AdminNav
                 'icon' => 'calendar',
                 'active' => request()->routeIs('calendar.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'analytics.index', $user->can('analytics.view')) ? [
+            ! empty($visibility['analytics.index']) ? [
                 'route' => 'analytics.index',
                 'href' => route('analytics.index'),
                 'label' => 'Analytics',
@@ -53,7 +68,7 @@ class AdminNav
         ]));
 
         $pubItems = array_values(array_filter([
-            AccessControl::canSeeNav($user, 'content.index', true) ? [
+            ! empty($visibility['content.index']) ? [
                 'route' => 'content.index',
                 'href' => route('content.index'),
                 'label' => 'All Content',
@@ -61,7 +76,7 @@ class AdminNav
                 'icon' => 'file-text',
                 'active' => request()->routeIs('content.index') || request()->routeIs('content.edit'),
             ] : null,
-            AccessControl::canSeeNav($user, 'content.drafts', true) ? [
+            ! empty($visibility['content.drafts']) ? [
                 'route' => 'content.drafts',
                 'href' => route('content.drafts'),
                 'label' => 'Drafts',
@@ -69,7 +84,7 @@ class AdminNav
                 'icon' => 'file-edit',
                 'active' => request()->routeIs('content.drafts'),
             ] : null,
-            AccessControl::canSeeNav($user, 'media.index', true) ? [
+            ! empty($visibility['media.index']) ? [
                 'route' => 'media.index',
                 'href' => route('media.index'),
                 'label' => 'Media Library',
@@ -77,7 +92,7 @@ class AdminNav
                 'icon' => 'image',
                 'active' => request()->routeIs('media.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'publishing.queue', true) ? [
+            ! empty($visibility['publishing.queue']) ? [
                 'route' => 'publishing.queue',
                 'href' => route('publishing.queue'),
                 'label' => 'Publishing Queue',
@@ -85,7 +100,7 @@ class AdminNav
                 'icon' => 'layers',
                 'active' => request()->routeIs('publishing.queue'),
             ] : null,
-            AccessControl::canSeeNav($user, 'publishing.published', true) ? [
+            ! empty($visibility['publishing.published']) ? [
                 'route' => 'publishing.published',
                 'href' => route('publishing.published'),
                 'label' => 'Published',
@@ -93,7 +108,7 @@ class AdminNav
                 'icon' => 'send',
                 'active' => request()->routeIs('publishing.published'),
             ] : null,
-            AccessControl::canSeeNav($user, 'publishing.failed', $user->can('content.publish')) ? [
+            ! empty($visibility['publishing.failed']) ? [
                 'route' => 'publishing.failed',
                 'href' => route('publishing.failed'),
                 'label' => 'Failed Jobs',
@@ -104,7 +119,7 @@ class AdminNav
                 'badge_tone' => 'danger',
                 'active' => request()->routeIs('publishing.failed'),
             ] : null,
-            AccessControl::canSeeNav($user, 'approvals.index', $user->can('approve', Content::class)) ? [
+            ! empty($visibility['approvals.index']) ? [
                 'route' => 'approvals.index',
                 'href' => route('approvals.index'),
                 'label' => 'Approvals',
@@ -117,7 +132,7 @@ class AdminNav
         ]));
 
         $orgItems = array_values(array_filter([
-            AccessControl::canSeeNav($user, 'social.accounts', $user->can('social_accounts.view')) ? [
+            ! empty($visibility['social.accounts']) ? [
                 'route' => 'social.accounts',
                 'href' => route('social.accounts'),
                 'label' => 'Social Accounts',
@@ -125,7 +140,7 @@ class AdminNav
                 'icon' => 'link-2',
                 'active' => request()->routeIs('social.accounts'),
             ] : null,
-            AccessControl::canSeeNav($user, 'social.integrations', $user->can('social_accounts.view') && $user->can('settings.manage')) ? [
+            ! empty($visibility['social.integrations']) ? [
                 'route' => 'social.integrations',
                 'href' => route('social.integrations'),
                 'label' => 'Integrations',
@@ -133,7 +148,7 @@ class AdminNav
                 'icon' => 'plug',
                 'active' => request()->routeIs('social.integrations'),
             ] : null,
-            AccessControl::canSeeNav($user, 'team.index', $user->can('users.view')) ? [
+            ! empty($visibility['team.index']) ? [
                 'route' => 'team.index',
                 'href' => route('team.index'),
                 'label' => 'Team Directory',
@@ -141,7 +156,7 @@ class AdminNav
                 'icon' => 'users',
                 'active' => request()->routeIs('team.index'),
             ] : null,
-            AccessControl::canSeeNav($user, 'team.creators', $user->can('users.view')) ? [
+            ! empty($visibility['team.creators']) ? [
                 'route' => 'team.creators',
                 'href' => route('team.creators'),
                 'label' => 'Creator Pipeline',
@@ -157,7 +172,7 @@ class AdminNav
                 'icon' => 'lock',
                 'active' => request()->routeIs('team.permissions*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'activity.index', $user->can('users.view')) ? [
+            ! empty($visibility['activity.index']) ? [
                 'route' => 'activity.index',
                 'href' => route('activity.index'),
                 'label' => 'Activity Logs',
@@ -165,7 +180,7 @@ class AdminNav
                 'icon' => 'shield-check',
                 'active' => request()->routeIs('activity.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'notifications.index', true) ? [
+            ! empty($visibility['notifications.index']) ? [
                 'route' => 'notifications.index',
                 'href' => route('notifications.index'),
                 'label' => 'Notifications',
@@ -178,7 +193,7 @@ class AdminNav
         ]));
 
         $cmsItems = array_values(array_filter([
-            AccessControl::canSeeNav($user, 'manage.site.edit', $isAdminOrSuper) ? [
+            ! empty($visibility['manage.site.edit']) ? [
                 'route' => 'manage.site.edit',
                 'href' => route('manage.site.edit'),
                 'label' => 'Site Management',
@@ -186,7 +201,7 @@ class AdminNav
                 'icon' => 'layout-template',
                 'active' => request()->routeIs('manage.site.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'manage.legal.edit', $isAdminOrSuper) ? [
+            ! empty($visibility['manage.legal.edit']) ? [
                 'route' => 'manage.legal.edit',
                 'href' => route('manage.legal.edit'),
                 'label' => 'Legal & Policy',
@@ -194,7 +209,7 @@ class AdminNav
                 'icon' => 'scale',
                 'active' => request()->routeIs('manage.legal.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'manage.portfolio.index', true) ? [
+            ! empty($visibility['manage.portfolio.index']) ? [
                 'route' => 'manage.portfolio.index',
                 'href' => route('manage.portfolio.index'),
                 'label' => 'Portfolio',
@@ -202,7 +217,7 @@ class AdminNav
                 'icon' => 'briefcase',
                 'active' => request()->routeIs('manage.portfolio.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'manage.videos.index', true) ? [
+            ! empty($visibility['manage.videos.index']) ? [
                 'route' => 'manage.videos.index',
                 'href' => route('manage.videos.index'),
                 'label' => 'Videos',
@@ -210,7 +225,7 @@ class AdminNav
                 'icon' => 'film',
                 'active' => request()->routeIs('manage.videos.*'),
             ] : null,
-            AccessControl::canSeeNav($user, 'manage.blogs.index', true) ? [
+            ! empty($visibility['manage.blogs.index']) ? [
                 'route' => 'manage.blogs.index',
                 'href' => route('manage.blogs.index'),
                 'label' => 'Blogs',
@@ -221,7 +236,7 @@ class AdminNav
         ]));
 
         $settingsItems = array_values(array_filter([
-            AccessControl::canSeeNav($user, 'settings.profile', true) ? [
+            ! empty($visibility['settings.profile']) ? [
                 'route' => 'settings.profile',
                 'href' => route('settings.profile'),
                 'label' => 'Account & Security',
@@ -229,7 +244,7 @@ class AdminNav
                 'icon' => 'user-cog',
                 'active' => request()->routeIs('settings.profile'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.content', $isAdminOrSuper) ? [
+            ! empty($visibility['settings.content']) ? [
                 'route' => 'settings.content',
                 'href' => route('settings.content'),
                 'label' => 'Content Defaults',
@@ -237,7 +252,7 @@ class AdminNav
                 'icon' => 'hash',
                 'active' => request()->routeIs('settings.content'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.notifications', $isAdminOrSuper) ? [
+            ! empty($visibility['settings.notifications']) ? [
                 'route' => 'settings.notifications',
                 'href' => route('settings.notifications'),
                 'label' => 'Workspace Alerts',
@@ -245,7 +260,7 @@ class AdminNav
                 'icon' => 'bell-ring',
                 'active' => request()->routeIs('settings.notifications'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.general', $isSuperAdmin) ? [
+            ! empty($visibility['settings.general']) ? [
                 'route' => 'settings.general',
                 'href' => route('settings.general'),
                 'label' => 'General & Policy',
@@ -253,7 +268,7 @@ class AdminNav
                 'icon' => 'sliders',
                 'active' => request()->routeIs('settings.general'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.integrations', $isSuperAdmin) ? [
+            ! empty($visibility['settings.integrations']) ? [
                 'route' => 'settings.integrations',
                 'href' => route('settings.integrations'),
                 'label' => 'OAuth Credentials',
@@ -261,7 +276,7 @@ class AdminNav
                 'icon' => 'key-round',
                 'active' => request()->routeIs('settings.integrations'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.storage', $isSuperAdmin) ? [
+            ! empty($visibility['settings.storage']) ? [
                 'route' => 'settings.storage',
                 'href' => route('settings.storage'),
                 'label' => 'Cloud Storage (R2)',
@@ -269,7 +284,7 @@ class AdminNav
                 'icon' => 'hard-drive',
                 'active' => request()->routeIs('settings.storage'),
             ] : null,
-            AccessControl::canSeeNav($user, 'settings.system', $isSuperAdmin) ? [
+            ! empty($visibility['settings.system']) ? [
                 'route' => 'settings.system',
                 'href' => route('settings.system'),
                 'label' => 'Diagnostics',
@@ -279,7 +294,7 @@ class AdminNav
             ] : null,
         ]));
 
-        return [
+        $sections = [
             [
                 'key' => null,
                 'label' => null,
@@ -324,6 +339,268 @@ class AdminNav
                 'collapsed_count' => count($settingsItems),
                 'items' => $settingsItems,
             ],
+        ];
+
+        return array_values(array_filter($sections, static fn (array $sec): bool => ! empty($sec['items'])));
+    }
+
+    /**
+     * Build the mobile fixed bottom navigation bar synchronized with sidebar & permission sets.
+     *
+     * @param  array<int, array<string, mixed>>|null  $sections
+     * @param  array<string, bool>|null  $visibility
+     * @return array{visible: bool, items: array<int, array<string, mixed>>, show_more: bool, cols: int}
+     */
+    public static function mobileBottomItems(
+        User $user,
+        int $pendingCount,
+        int $failedCount,
+        int $unreadCount,
+        ?array $sections = null,
+        ?array $visibility = null
+    ): array {
+        $visibility ??= AccessControl::effectiveNav($user);
+        $sections ??= self::sections($user, $pendingCount, $failedCount, $unreadCount, $visibility);
+
+        $totalNavItems = 0;
+        foreach ($sections as $sec) {
+            $totalNavItems += count($sec['items'] ?? []);
+        }
+
+        if ($totalNavItems === 0) {
+            return [
+                'visible' => false,
+                'items' => [],
+                'show_more' => false,
+                'cols' => 0,
+            ];
+        }
+
+        $candidates = [
+            'dashboard' => [
+                'key' => 'dashboard',
+                'href' => route('dashboard'),
+                'label' => 'Home',
+                'icon' => 'layout-grid',
+                'active' => request()->routeIs('dashboard'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'content.index' => [
+                'key' => 'content.index',
+                'href' => route('content.index'),
+                'label' => 'Content',
+                'icon' => 'file-text',
+                'active' => request()->routeIs('content.index', 'content.drafts', 'content.edit'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'content.create' => [
+                'key' => 'content.create',
+                'href' => route('content.create'),
+                'label' => 'Create',
+                'icon' => 'plus',
+                'active' => request()->routeIs('content.create'),
+                'is_cta' => true,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'calendar.index' => [
+                'key' => 'calendar.index',
+                'href' => route('calendar.index'),
+                'label' => 'Calendar',
+                'icon' => 'calendar',
+                'active' => request()->routeIs('calendar.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'approvals.index' => [
+                'key' => 'approvals.index',
+                'href' => route('approvals.index'),
+                'label' => 'Approvals',
+                'icon' => 'check-circle-2',
+                'active' => request()->routeIs('approvals.*'),
+                'is_cta' => false,
+                'badge' => $pendingCount > 0 ? $pendingCount : null,
+                'badge_tone' => 'primary',
+            ],
+            'media.index' => [
+                'key' => 'media.index',
+                'href' => route('media.index'),
+                'label' => 'Media',
+                'icon' => 'image',
+                'active' => request()->routeIs('media.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'publishing.queue' => [
+                'key' => 'publishing.queue',
+                'href' => route('publishing.queue'),
+                'label' => 'Queue',
+                'icon' => 'layers',
+                'active' => request()->routeIs('publishing.queue'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'publishing.published' => [
+                'key' => 'publishing.published',
+                'href' => route('publishing.published'),
+                'label' => 'Published',
+                'icon' => 'send',
+                'active' => request()->routeIs('publishing.published'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'publishing.failed' => [
+                'key' => 'publishing.failed',
+                'href' => route('publishing.failed'),
+                'label' => 'Failed',
+                'icon' => 'alert-octagon',
+                'active' => request()->routeIs('publishing.failed'),
+                'is_cta' => false,
+                'badge' => $failedCount > 0 ? $failedCount : null,
+                'badge_tone' => 'danger',
+            ],
+            'manage.blogs.index' => [
+                'key' => 'manage.blogs.index',
+                'href' => route('manage.blogs.index'),
+                'label' => 'Blogs',
+                'icon' => 'book-open',
+                'active' => request()->routeIs('manage.blogs.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'manage.portfolio.index' => [
+                'key' => 'manage.portfolio.index',
+                'href' => route('manage.portfolio.index'),
+                'label' => 'Portfolio',
+                'icon' => 'briefcase',
+                'active' => request()->routeIs('manage.portfolio.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'manage.videos.index' => [
+                'key' => 'manage.videos.index',
+                'href' => route('manage.videos.index'),
+                'label' => 'Videos',
+                'icon' => 'film',
+                'active' => request()->routeIs('manage.videos.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'analytics.index' => [
+                'key' => 'analytics.index',
+                'href' => route('analytics.index'),
+                'label' => 'Analytics',
+                'icon' => 'bar-chart-2',
+                'active' => request()->routeIs('analytics.*'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'social.accounts' => [
+                'key' => 'social.accounts',
+                'href' => route('social.accounts'),
+                'label' => 'Channels',
+                'icon' => 'link-2',
+                'active' => request()->routeIs('social.accounts'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+            'notifications.index' => [
+                'key' => 'notifications.index',
+                'href' => route('notifications.index'),
+                'label' => 'Alerts',
+                'icon' => 'bell',
+                'active' => request()->routeIs('notifications.*'),
+                'is_cta' => false,
+                'badge' => $unreadCount > 0 ? $unreadCount : null,
+                'badge_tone' => 'primary',
+            ],
+            'settings.profile' => [
+                'key' => 'settings.profile',
+                'href' => route('settings.profile'),
+                'label' => 'Account',
+                'icon' => 'user-cog',
+                'active' => request()->routeIs('settings.profile'),
+                'is_cta' => false,
+                'badge' => null,
+                'badge_tone' => 'primary',
+            ],
+        ];
+
+        $selected = [];
+        $usedKeys = [];
+        foreach ($candidates as $key => $item) {
+            if (! empty($visibility[$key])) {
+                $selected[] = $item;
+                $usedKeys[$key] = true;
+                if (count($selected) === 4) {
+                    break;
+                }
+            }
+        }
+
+        if (count($selected) < 4) {
+            foreach ($sections as $sec) {
+                foreach ($sec['items'] ?? [] as $it) {
+                    $routeKey = (string) ($it['route'] ?? '');
+                    if ($routeKey !== '' && isset($usedKeys[$routeKey])) {
+                        continue;
+                    }
+                    $selected[] = [
+                        'key' => $routeKey,
+                        'href' => $it['href'] ?? '#',
+                        'label' => $it['aria'] ?? $it['label'] ?? 'Open',
+                        'icon' => $it['icon'] ?? 'circle',
+                        'active' => (bool) ($it['active'] ?? false),
+                        'is_cta' => false,
+                        'badge' => $it['badge'] ?? null,
+                        'badge_tone' => $it['badge_tone'] ?? 'primary',
+                    ];
+                    if ($routeKey !== '') {
+                        $usedKeys[$routeKey] = true;
+                    }
+                    if (count($selected) === 4) {
+                        break 2;
+                    }
+                }
+            }
+        }
+
+        // Visually center the '+' Create CTA when 3 or 4 items are present
+        $ctaIndex = null;
+        foreach ($selected as $idx => $item) {
+            if (! empty($item['is_cta'])) {
+                $ctaIndex = $idx;
+                break;
+            }
+        }
+        if ($ctaIndex !== null && count($selected) >= 3) {
+            $ctaItem = $selected[$ctaIndex];
+            array_splice($selected, $ctaIndex, 1);
+            $targetPos = count($selected) >= 3 ? 2 : 1;
+            array_splice($selected, $targetPos, 0, [$ctaItem]);
+        }
+
+        $showMore = $totalNavItems > count($selected);
+        $cols = count($selected) + ($showMore ? 1 : 0);
+
+        return [
+            'visible' => $cols > 0,
+            'items' => $selected,
+            'show_more' => $showMore,
+            'cols' => $cols,
         ];
     }
 }

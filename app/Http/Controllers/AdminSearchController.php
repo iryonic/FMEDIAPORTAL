@@ -7,6 +7,7 @@ use App\Models\Content;
 use App\Models\MediaAsset;
 use App\Models\SocialAccount;
 use App\Models\User;
+use App\Support\AccessControl;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -68,7 +69,10 @@ class AdminSearchController extends Controller
             }
         }
 
-        if ($user->can('social_accounts.view')) {
+        $isAdminOrSuper = $user->hasAnyRole(['Super Admin', 'Admin']);
+        $effPerms = AccessControl::effectivePermissions($user);
+
+        if ($isAdminOrSuper && ! empty($effPerms['social_accounts.view'])) {
             $accounts = SocialAccount::query()
                 ->where(function ($query) use ($like) {
                     $query->where('account_name', 'like', $like)
@@ -91,29 +95,31 @@ class AdminSearchController extends Controller
             }
         }
 
-        $blogs = BlogPost::query()
-            ->where(function ($query) use ($like) {
-                $query->where('title', 'like', $like)
-                    ->orWhere('subtitle', 'like', $like);
-            })
-            ->when(! $user->hasAnyRole(['Super Admin', 'Admin']), fn ($query) => $query->where('user_id', $user->id))
-            ->latest('updated_at')
-            ->limit(4)
-            ->get(['id', 'title', 'status']);
+        if (! empty($effPerms['cms.blogs'])) {
+            $blogs = BlogPost::query()
+                ->where(function ($query) use ($like) {
+                    $query->where('title', 'like', $like)
+                        ->orWhere('subtitle', 'like', $like);
+                })
+                ->when(! $isAdminOrSuper, fn ($query) => $query->where('user_id', $user->id))
+                ->latest('updated_at')
+                ->limit(4)
+                ->get(['id', 'title', 'status']);
 
-        if ($blogs->isNotEmpty()) {
-            $groups[] = [
-                'label' => 'Blogs',
-                'items' => $blogs->map(fn ($b) => [
-                    'title' => $b->title,
-                    'meta' => ucfirst((string) $b->status),
-                    'href' => route('manage.blogs.edit', $b),
-                    'icon' => 'book-open',
-                ])->all(),
-            ];
+            if ($blogs->isNotEmpty()) {
+                $groups[] = [
+                    'label' => 'Blogs',
+                    'items' => $blogs->map(fn ($b) => [
+                        'title' => $b->title,
+                        'meta' => ucfirst((string) $b->status),
+                        'href' => route('manage.blogs.edit', $b),
+                        'icon' => 'book-open',
+                    ])->all(),
+                ];
+            }
         }
 
-        if ($user->can('users.view')) {
+        if ($isAdminOrSuper && ! empty($effPerms['users.view'])) {
             $users = User::query()
                 ->where(function ($query) use ($like) {
                     $query->where('name', 'like', $like)

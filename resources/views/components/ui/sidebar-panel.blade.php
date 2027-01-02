@@ -2,6 +2,8 @@
     'siteName' => config('app.name', 'SocialHub'),
     'roleLabel' => 'Member',
     'navSections' => [],
+    'navVisibility' => [],
+    'hasAnyNav' => null,
     'connectedChannelCount' => 0,
     'totalChannelCount' => 0,
     'user' => null,
@@ -12,6 +14,22 @@
         ? min(100, max(0, (int) round(($connectedChannelCount / $totalChannelCount) * 100)))
         : 0;
 
+    $resolvedNavVis = ! empty($navVisibility)
+        ? $navVisibility
+        : ($user ? \App\Support\AccessControl::effectiveNav($user) : []);
+
+    $canSeeDashboard = ! empty($resolvedNavVis['dashboard']);
+    $canSeeSocialAccounts = ! empty($resolvedNavVis['social.accounts']);
+    $canSeeProfile = ! empty($resolvedNavVis['settings.profile']);
+
+    $visibleSections = array_values(array_filter(
+        $navSections,
+        static fn (array $sec): bool => ! empty($sec['items'])
+    ));
+    $shouldRenderNav = $hasAnyNav !== null
+        ? (bool) $hasAnyNav
+        : (! empty($visibleSections) || $canSeeSocialAccounts);
+
     $sectionIcons = [
         'publishing' => 'layers',
         'channels_team' => 'users',
@@ -21,7 +39,7 @@
 
     // Prepare flyout payload map for the collapsed desktop rail (single source of truth from AdminNav)
     $flyoutMap = [];
-    foreach ($navSections as $sec) {
+    foreach ($visibleSections as $sec) {
         if (empty($sec['label']) || empty($sec['items'])) {
             continue;
         }
@@ -46,6 +64,7 @@
     }
 @endphp
 
+@if($shouldRenderNav)
 <!-- DESKTOP ARCHITECTURAL SIDEBAR RAIL (264px <-> 80px, Locked x=40px Icon Spine) -->
 <aside class="app-sidebar hidden lg:flex flex-col shrink-0 sticky top-0 h-screen z-30"
        x-data="sidebarRail(@js($flyoutMap))"
@@ -71,24 +90,42 @@
 
             <!-- Brand Anchor Header (Logo stays dead-locked on x=40px axis in both states) -->
             <div class="sh-brand-row h-[64px] shrink-0 flex items-center border-b border-[#ECEDF5] dark:border-[#1B1D26]">
-                <a href="{{ route('dashboard') }}"
-                   @mouseenter="showTip($el, @js($siteName . ' · ' . $roleLabel))"
-                   @mouseleave="hideTip()"
-                   class="sh-brand-link flex items-center w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40">
-                    <span class="sh-brand-slot" aria-hidden="true">
-                        <span class="sh-brand-mark w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] inline-flex items-center justify-center shrink-0">
-                            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
-                                <path d="M12 21.25v-9.5" />
-                                <path d="m20 7.25-8 4.5-8-4.5" />
-                            </svg>
+                @if($canSeeDashboard)
+                    <a href="{{ route('dashboard') }}"
+                       @mouseenter="showTip($el, @js($siteName . ' · ' . $roleLabel))"
+                       @mouseleave="hideTip()"
+                       class="sh-brand-link flex items-center w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40">
+                        <span class="sh-brand-slot" aria-hidden="true">
+                            <span class="sh-brand-mark w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] inline-flex items-center justify-center shrink-0">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
+                                    <path d="M12 21.25v-9.5" />
+                                    <path d="m20 7.25-8 4.5-8-4.5" />
+                                </svg>
+                            </span>
                         </span>
-                    </span>
-                    <span class="sh-brand-meta sidebar-label min-w-0 flex-1 pr-4">
-                        <span class="block text-[15px] font-semibold tracking-[-0.025em] text-[#141522] dark:text-[#F4F5FA] leading-tight truncate">{{ $siteName }}</span>
-                        <span class="block text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] leading-tight truncate mt-0.5">{{ $roleLabel }}</span>
-                    </span>
-                </a>
+                        <span class="sh-brand-meta sidebar-label min-w-0 flex-1 pr-4">
+                            <span class="block text-[15px] font-semibold tracking-[-0.025em] text-[#141522] dark:text-[#F4F5FA] leading-tight truncate">{{ $siteName }}</span>
+                            <span class="block text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] leading-tight truncate mt-0.5">{{ $roleLabel }}</span>
+                        </span>
+                    </a>
+                @else
+                    <div class="sh-brand-link flex items-center w-full h-full">
+                        <span class="sh-brand-slot" aria-hidden="true">
+                            <span class="sh-brand-mark w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] inline-flex items-center justify-center shrink-0">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
+                                    <path d="M12 21.25v-9.5" />
+                                    <path d="m20 7.25-8 4.5-8-4.5" />
+                                </svg>
+                            </span>
+                        </span>
+                        <span class="sh-brand-meta sidebar-label min-w-0 flex-1 pr-4">
+                            <span class="block text-[15px] font-semibold tracking-[-0.025em] text-[#141522] dark:text-[#F4F5FA] leading-tight truncate">{{ $siteName }}</span>
+                            <span class="block text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] leading-tight truncate mt-0.5">{{ $roleLabel }}</span>
+                        </span>
+                    </div>
+                @endif
             </div>
 
             <!-- Scrollable Primary Navigation (Static coordinates — pure GPU transform/opacity animation!) -->
@@ -97,7 +134,7 @@
                  class="sh-sidebar-nav flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar py-3"
                  aria-label="Workspace sections">
 
-                @foreach($navSections as $section)
+                @foreach($visibleSections as $section)
                     @php
                         $hasGroupHeader = !empty($section['label']);
                         $secKey = (string) ($section['key'] ?? 'workspace');
@@ -208,7 +245,7 @@
 
             <!-- Minimal Static-Row Footer (Zero vertical jump when toggling rail!) -->
             <div class="sh-sidebar-footer shrink-0 border-t border-[#ECEDF5] dark:border-[#1B1D26] py-2.5">
-                @can('social_accounts.view')
+                @if($canSeeSocialAccounts)
                     <a href="{{ route('social.accounts') }}"
                        @mouseenter="showTip($el, 'Channels · {{ $connectedChannelCount }}/{{ $totalChannelCount }} connected')"
                        @mouseleave="hideTip()"
@@ -229,7 +266,7 @@
                             </span>
                         </span>
                     </a>
-                @endcan
+                @endif
 
                 <a href="{{ route('public.home') }}"
                    @mouseenter="showTip($el, 'Open public site')"
@@ -374,19 +411,35 @@
              x-transition:leave-end="-translate-x-full">
 
             <div class="h-[64px] px-4 border-b border-[#ECEDF5] dark:border-[#1B1D26] flex items-center justify-between gap-2 shrink-0">
-                <a href="{{ route('dashboard') }}" class="flex items-center gap-3 min-w-0">
-                    <span class="w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] flex items-center justify-center shrink-0">
-                        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
-                            <path d="M12 21.25v-9.5" />
-                            <path d="m20 7.25-8 4.5-8-4.5" />
-                        </svg>
-                    </span>
-                    <div class="min-w-0">
-                        <span class="text-[15px] font-semibold tracking-[-0.02em] text-[#141522] dark:text-[#F4F5FA] block leading-tight truncate">{{ $siteName }}</span>
-                        <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate mt-0.5">{{ $roleLabel }}</span>
+                @if($canSeeDashboard)
+                    <a href="{{ route('dashboard') }}" class="flex items-center gap-3 min-w-0">
+                        <span class="w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] flex items-center justify-center shrink-0">
+                            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
+                                <path d="M12 21.25v-9.5" />
+                                <path d="m20 7.25-8 4.5-8-4.5" />
+                            </svg>
+                        </span>
+                        <div class="min-w-0">
+                            <span class="text-[15px] font-semibold tracking-[-0.02em] text-[#141522] dark:text-[#F4F5FA] block leading-tight truncate">{{ $siteName }}</span>
+                            <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate mt-0.5">{{ $roleLabel }}</span>
+                        </div>
+                    </a>
+                @else
+                    <div class="flex items-center gap-3 min-w-0">
+                        <span class="w-10 h-10 rounded-[11px] bg-primary text-[var(--color-on-primary)] flex items-center justify-center shrink-0">
+                            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 2.75 4 7.25v9.5l8 4.5 8-4.5v-9.5l-8-4.5Z" />
+                                <path d="M12 21.25v-9.5" />
+                                <path d="m20 7.25-8 4.5-8-4.5" />
+                            </svg>
+                        </span>
+                        <div class="min-w-0">
+                            <span class="text-[15px] font-semibold tracking-[-0.02em] text-[#141522] dark:text-[#F4F5FA] block leading-tight truncate">{{ $siteName }}</span>
+                            <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate mt-0.5">{{ $roleLabel }}</span>
+                        </div>
                     </div>
-                </a>
+                @endif
                 <button type="button"
                         @click.prevent="mobileNavOpen = false"
                         class="w-9 h-9 rounded-[10px] bg-[#F4F5FA] dark:bg-[#4a4b4e] text-[#5D6078] dark:text-[#A3A6B8] hover:text-[#141522] dark:hover:text-white inline-flex items-center justify-center cursor-pointer"
@@ -396,40 +449,42 @@
             </div>
 
             <nav class="flex-1 overflow-y-auto thin-scrollbar px-3 py-4 space-y-5">
-                @foreach($navSections as $section)
-                    <div class="space-y-1">
-                        @if(!empty($section['label']))
-                            <p class="px-3 pb-1 text-[11.5px] font-medium text-[#70748B] dark:text-[#7D8198]">
-                                {{ $section['label'] }}
-                            </p>
-                        @endif
-                        @foreach($section['items'] ?? [] as $item)
-                            @php
-                                $isActive = (bool) ($item['active'] ?? false);
-                                $itemHref = $item['href'] ?? (isset($item['route']) && \Illuminate\Support\Facades\Route::has($item['route']) ? route($item['route']) : ($item['route'] ?? '#'));
-                                $badgeTone = $item['badge_tone'] ?? $item['badgeTone'] ?? '';
-                            @endphp
-                            <a href="{{ $itemHref }}"
-                               @if($isActive) aria-current="page" @endif
-                               class="flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-[11px] text-[16px] transition-colors {{ $isActive ? (($item['tone'] ?? '') === 'danger' ? 'bg-[#FDECEF] dark:bg-rose-500/18 text-[#C82848] dark:text-rose-300 font-semibold' : 'bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text font-semibold') : 'text-[#4F526A] dark:text-[#A7ABC0] hover:bg-[#F4F5FB] dark:hover:bg-[#151720] hover:text-[#141522] dark:hover:text-white font-medium' }}">
-                                <span class="flex items-center gap-3 min-w-0">
-                                    <x-ui.icon :name="$item['icon']" size="lg" />
-                                    <span class="truncate">{{ $item['label'] }}</span>
-                                </span>
-                                @if(!empty($item['badge']))
-                                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums {{ $badgeTone === 'danger' ? 'bg-[#FDECEF] text-[#C82848] dark:bg-rose-500/20 dark:text-rose-300' : ($badgeTone === 'amber' ? 'bg-[#FEF5E7] text-[#9A4707] dark:bg-amber-500/20 dark:text-amber-300' : 'bg-primary-soft text-primary-ink dark:bg-primary/25 dark:text-primary-dark-text') }}">
-                                        {{ $item['badge'] }}
+                @foreach($visibleSections as $section)
+                    @if(!empty($section['items']))
+                        <div class="space-y-1">
+                            @if(!empty($section['label']))
+                                <p class="px-3 pb-1 text-[11.5px] font-medium text-[#70748B] dark:text-[#7D8198]">
+                                    {{ $section['label'] }}
+                                </p>
+                            @endif
+                            @foreach($section['items'] as $item)
+                                @php
+                                    $isActive = (bool) ($item['active'] ?? false);
+                                    $itemHref = $item['href'] ?? (isset($item['route']) && \Illuminate\Support\Facades\Route::has($item['route']) ? route($item['route']) : ($item['route'] ?? '#'));
+                                    $badgeTone = $item['badge_tone'] ?? $item['badgeTone'] ?? '';
+                                @endphp
+                                <a href="{{ $itemHref }}"
+                                   @if($isActive) aria-current="page" @endif
+                                   class="flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-[11px] text-[16px] transition-colors {{ $isActive ? (($item['tone'] ?? '') === 'danger' ? 'bg-[#FDECEF] dark:bg-rose-500/18 text-[#C82848] dark:text-rose-300 font-semibold' : 'bg-primary-soft dark:bg-primary/20 text-primary-ink dark:text-primary-dark-text font-semibold') : 'text-[#4F526A] dark:text-[#A7ABC0] hover:bg-[#F4F5FB] dark:hover:bg-[#151720] hover:text-[#141522] dark:hover:text-white font-medium' }}">
+                                    <span class="flex items-center gap-3 min-w-0">
+                                        <x-ui.icon :name="$item['icon']" size="lg" />
+                                        <span class="truncate">{{ $item['label'] }}</span>
                                     </span>
-                                @elseif($isActive)
-                                    <span class="w-1.5 h-1.5 rounded-full shrink-0 {{ ($item['tone'] ?? '') === 'danger' ? 'bg-[#C82848]' : 'bg-primary dark:bg-primary-dark-text' }}" aria-hidden="true"></span>
-                                @endif
-                            </a>
-                        @endforeach
-                    </div>
+                                    @if(!empty($item['badge']))
+                                        <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums {{ $badgeTone === 'danger' ? 'bg-[#FDECEF] text-[#C82848] dark:bg-rose-500/20 dark:text-rose-300' : ($badgeTone === 'amber' ? 'bg-[#FEF5E7] text-[#9A4707] dark:bg-amber-500/20 dark:text-amber-300' : 'bg-primary-soft text-primary-ink dark:bg-primary/25 dark:text-primary-dark-text') }}">
+                                            {{ $item['badge'] }}
+                                        </span>
+                                    @elseif($isActive)
+                                        <span class="w-1.5 h-1.5 rounded-full shrink-0 {{ ($item['tone'] ?? '') === 'danger' ? 'bg-[#C82848]' : 'bg-primary dark:bg-primary-dark-text' }}" aria-hidden="true"></span>
+                                    @endif
+                                </a>
+                            @endforeach
+                        </div>
+                    @endif
                 @endforeach
             </nav>
 
-            @can('social_accounts.view')
+            @if($canSeeSocialAccounts)
                 <div class="px-3 pb-2 shrink-0">
                     <a href="{{ route('social.accounts') }}"
                        class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[11px] bg-[#F5F6FC] dark:bg-[#12141C] text-[12.5px]">
@@ -440,17 +495,27 @@
                         <span class="font-semibold tabular-nums text-primary-ink dark:text-primary-dark-text">{{ $connectedChannelCount }}/{{ $totalChannelCount }}</span>
                     </a>
                 </div>
-            @endcan
+            @endif
 
             @if($user)
                 <div class="p-3 border-t border-[#ECEDF5] dark:border-[#1B1D26] bg-[#FAFBFD] dark:bg-[#07080B] flex items-center justify-between gap-2 shrink-0">
-                    <a href="{{ route('settings.profile') }}" class="flex items-center gap-2.5 min-w-0">
-                        <x-ui.avatar :user="$user" size="lg" rounded="rounded-[10px]" tone="ink" :live-self="true" :single-initial="true" />
-                        <div class="min-w-0">
-                            <span class="text-[13px] font-semibold text-[#141522] dark:text-[#F4F5FA] block truncate">{{ $user->name }}</span>
-                            <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate">Account settings</span>
+                    @if($canSeeProfile)
+                        <a href="{{ route('settings.profile') }}" class="flex items-center gap-2.5 min-w-0">
+                            <x-ui.avatar :user="$user" size="lg" rounded="rounded-[10px]" tone="ink" :live-self="true" :single-initial="true" />
+                            <div class="min-w-0">
+                                <span class="text-[13px] font-semibold text-[#141522] dark:text-[#F4F5FA] block truncate">{{ $user->name }}</span>
+                                <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate">Account settings</span>
+                            </div>
+                        </a>
+                    @else
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <x-ui.avatar :user="$user" size="lg" rounded="rounded-[10px]" tone="ink" :live-self="true" :single-initial="true" />
+                            <div class="min-w-0">
+                                <span class="text-[13px] font-semibold text-[#141522] dark:text-[#F4F5FA] block truncate">{{ $user->name }}</span>
+                                <span class="text-[11.5px] font-normal text-[#63667D] dark:text-[#8E92A8] block truncate">{{ $roleLabel }}</span>
+                            </div>
                         </div>
-                    </a>
+                    @endif
                     <form action="{{ route('logout') }}" method="POST">
                         @csrf
                         <button type="submit"
@@ -465,3 +530,4 @@
         </div>
     </div>
 </template>
+@endif
