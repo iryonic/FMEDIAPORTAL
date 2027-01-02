@@ -31,7 +31,15 @@ class PublicPortfolioAndCMSTest extends TestCase
         $home = $this->get('/')->assertStatus(200);
         $home->assertSee('Daily News Dispatch & Evening Policy Briefing');
         $home->assertSee('Network Flagship Showreel');
-        $home->assertSee('How Integrated Newsrooms Verify Fast Stories Without Losing Depth');
+        $home->assertSee('id="latest-blogs"', false);
+        $latestHomeBlogs = BlogPost::published()
+            ->orderByDesc('published_at')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->take(3)
+            ->pluck('title')
+            ->all();
+        $home->assertSeeInOrder($latestHomeBlogs);
         $home->assertSee('/images/studio-hero.jpg');
         $home->assertSee('sh-marquee-track', false);
         $home->assertDontSee('font-mono');
@@ -678,15 +686,17 @@ class PublicPortfolioAndCMSTest extends TestCase
 
         $admin = User::where('email', 'zeeshan.khan@fmmedia.in')->firstOrFail();
 
-        // /manage/blogs/create renders studio tabs, section builder, and spelling/grammar studio
+        // /manage/blogs/create renders clean article editor and collapsible advanced options
         $this->actingAs($admin)->get('/manage/blogs/create')
             ->assertStatus(200)
-            ->assertSee('Write Story')
-            ->assertSee('Modular Sections')
-            ->assertSee('Spelling & Grammar')
-            ->assertSee('SEO & Layout')
-            ->assertSee('Deep cloud check')
-            ->assertSee('Google search snippet preview');
+            ->assertSee('New article')
+            ->assertSee('Write your article title')
+            ->assertSee('Add photo')
+            ->assertSee('Advanced options (optional)')
+            ->assertSee('Extra blocks')
+            ->assertSee('Check spelling')
+            ->assertSee('Deep check')
+            ->assertSee('Google preview');
 
         $sectionsPayload = [
             [

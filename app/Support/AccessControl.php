@@ -91,6 +91,22 @@ class AccessControl
                     ['key' => 'integrations.manage', 'label' => 'OAuth credentials', 'description' => 'Edit encrypted API keys and callback URIs'],
                 ],
             ],
+            [
+                'key' => 'blog_editor',
+                'label' => 'Blog Editor Options',
+                'description' => 'Choose which options and tools appear for each user inside /manage/blogs/create.',
+                'items' => [
+                    ['key' => 'blog_editor.publish', 'label' => 'Publish live & schedule', 'description' => 'Choose Published status, set publish date, and publish directly'],
+                    ['key' => 'blog_editor.feature', 'label' => 'Feature & breaking flags', 'description' => 'Mark articles as Featured or Breaking news'],
+                    ['key' => 'blog_editor.media_upload', 'label' => 'Inline photos & library', 'description' => 'Upload photos inside the article body and browse Media Library'],
+                    ['key' => 'blog_editor.video_gallery', 'label' => 'Video & photo gallery', 'description' => 'Attach companion videos, external links, and gallery photos'],
+                    ['key' => 'blog_editor.extra_blocks', 'label' => 'Extra page blocks', 'description' => 'Add Takeaways, Quotes, Stats, Timeline, FAQ, and reader page toggles'],
+                    ['key' => 'blog_editor.spell_check', 'label' => 'Real-time spell & grammar check', 'description' => 'Show red/amber wavy underlines and Deep Check suggestions'],
+                    ['key' => 'blog_editor.seo', 'label' => 'SEO, slug & link settings', 'description' => 'Edit custom slug, subheadline, SEO title/description & canonical URL'],
+                    ['key' => 'blog_editor.metadata', 'label' => 'Article details & styling', 'description' => 'Edit format, cover caption, city, read time, layout & accent color'],
+                    ['key' => 'blog_editor.formatting_advanced', 'label' => 'Advanced formatting tools', 'description' => 'Use HTML source, Find & replace, tables, callouts & dividers'],
+                ],
+            ],
         ];
     }
 
@@ -227,6 +243,9 @@ class AccessControl
                     'users.view', 'creators.manage', 'audit_logs.view',
                     'cms.site', 'cms.legal', 'cms.portfolio', 'cms.videos', 'cms.blogs',
                     'settings.content', 'settings.notifications',
+                    'blog_editor.publish', 'blog_editor.feature', 'blog_editor.media_upload',
+                    'blog_editor.video_gallery', 'blog_editor.extra_blocks', 'blog_editor.spell_check',
+                    'blog_editor.seo', 'blog_editor.metadata', 'blog_editor.formatting_advanced',
                 ],
                 'nav' => [
                     'dashboard', 'content.create', 'calendar.index', 'analytics.index',
@@ -242,6 +261,7 @@ class AccessControl
                 'permissions' => [
                     'content.view', 'content.create', 'content.update', 'media.upload',
                     'cms.portfolio', 'cms.videos', 'cms.blogs',
+                    'blog_editor.media_upload', 'blog_editor.spell_check',
                 ],
                 'nav' => [
                     'dashboard', 'content.create', 'calendar.index',
@@ -287,8 +307,8 @@ class AccessControl
 
                 continue;
             }
-            // Fallback to Spatie role permission when present, else preset defaults for extended keys (cms.*, settings.*)
-            if (str_starts_with($key, 'cms.') || str_starts_with($key, 'settings.content') || str_starts_with($key, 'settings.notifications')) {
+            // Fallback to Spatie role permission when present, else preset defaults for extended keys (cms.*, settings.*, blog_editor.*)
+            if (str_starts_with($key, 'cms.') || str_starts_with($key, 'blog_editor.') || str_starts_with($key, 'settings.content') || str_starts_with($key, 'settings.notifications')) {
                 $result[$key] = in_array($key, $rolePreset, true);
             } else {
                 try {
@@ -367,5 +387,27 @@ class AccessControl
         }
 
         return $defaultAllowed;
+    }
+
+    /**
+     * Resolve per-user feature flags for /manage/blogs/create & /edit.
+     *
+     * @return array<string, bool>
+     */
+    public static function blogEditorOptions(User $user): array
+    {
+        $eff = self::effectivePermissions($user);
+
+        return [
+            'publish' => (bool) ($eff['blog_editor.publish'] ?? false),
+            'feature' => (bool) ($eff['blog_editor.feature'] ?? false),
+            'media_upload' => (bool) ($eff['blog_editor.media_upload'] ?? false),
+            'video_gallery' => (bool) ($eff['blog_editor.video_gallery'] ?? false),
+            'extra_blocks' => (bool) ($eff['blog_editor.extra_blocks'] ?? false),
+            'spell_check' => (bool) ($eff['blog_editor.spell_check'] ?? false),
+            'seo' => (bool) ($eff['blog_editor.seo'] ?? false),
+            'metadata' => (bool) ($eff['blog_editor.metadata'] ?? false),
+            'formatting_advanced' => (bool) ($eff['blog_editor.formatting_advanced'] ?? false),
+        ];
     }
 }

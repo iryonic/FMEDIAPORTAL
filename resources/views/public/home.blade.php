@@ -200,6 +200,68 @@
     </section>
 
     <!-- =====================================================================
+         LATEST ARTICLES (3 newest published blogs directly below hero)
+         ===================================================================== -->
+    @if($blogs->isNotEmpty())
+    <section id="latest-blogs" class="bg-[#FFFFFF] text-[#080808] py-14 sm:py-20 border-y border-[#080808]/10">
+        <div class="w-full max-w-[1720px] mx-auto px-4 sm:px-8 lg:px-12 xl:px-16 space-y-8">
+            <div class="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#080808]/12">
+                <h2 class="font-display text-[36px] sm:text-[48px] leading-none uppercase text-[#080808]">Latest articles</h2>
+                <a href="{{ route('public.blogs.index') }}"
+                   class="inline-flex items-center gap-1.5 text-[13px] font-semibold uppercase tracking-wide text-[#080808] editorial-underline-dark link-arrow-shift shrink-0">
+                    <span>All articles</span>
+                    <x-ui.icon name="arrow-up-right" class="w-4 h-4" />
+                </a>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-7">
+                @foreach($blogs->take(3) as $latestBlog)
+                    <a href="{{ route('public.blogs.show', $latestBlog->slug) }}"
+                       class="group bg-[#F7F7F3] border border-[#080808]/10 hover:border-[#080808]/45 transition-colors overflow-hidden flex flex-col">
+                        <div class="aspect-[16/10] bg-[#141414] overflow-hidden relative flex items-center justify-center">
+                            @if($latestBlog->resolved_cover_url)
+                                <img src="{{ $latestBlog->resolved_cover_url }}"
+                                     alt="{{ $latestBlog->title }}"
+                                     loading="lazy"
+                                     class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]">
+                            @else
+                                <x-ui.icon name="file-text" class="w-7 h-7 text-white/45" />
+                            @endif
+                            @if($latestBlog->is_breaking)
+                                <span class="absolute top-3 left-3 px-2 py-0.5 bg-[#DC2626] text-white text-[10.5px] font-semibold uppercase tracking-wide">Breaking</span>
+                            @endif
+                        </div>
+
+                        <div class="p-5 sm:p-6 flex-1 flex flex-col justify-between gap-4">
+                            <div class="space-y-2">
+                                <div class="flex items-center gap-2 text-[12px] text-[#666666]">
+                                    <span class="font-medium text-[#080808]">{{ $latestBlog->category->name ?? ($latestBlog->format_label ?? 'Article') }}</span>
+                                    <span aria-hidden="true">&middot;</span>
+                                    <span class="tabular-nums">{{ $latestBlog->read_time_minutes }} min read</span>
+                                </div>
+
+                                <h3 class="text-[19px] leading-[1.3] font-bold tracking-[-0.01em] text-[#080808] group-hover:underline decoration-[#F5F500] decoration-2 underline-offset-4 line-clamp-2">
+                                    {{ $latestBlog->title }}
+                                </h3>
+
+                                @if($latestBlog->excerpt)
+                                    <p class="text-[14px] text-[#525252] leading-relaxed line-clamp-2">{{ $latestBlog->excerpt }}</p>
+                                @endif
+                            </div>
+
+                            <div class="pt-3 border-t border-[#E5E5E0] flex items-center justify-between text-[12.5px] text-[#666666]">
+                                <span>{{ $latestBlog->author->name ?? $companyName }}</span>
+                                <span class="tabular-nums">{{ ($latestBlog->published_at ?? $latestBlog->created_at)?->format('M j, Y') }}</span>
+                            </div>
+                        </div>
+                    </a>
+                @endforeach
+            </div>
+        </div>
+    </section>
+    @endif
+
+    <!-- =====================================================================
          02. ABOUT THE COMPANY
          ===================================================================== -->
     <section id="about" class="relative bg-pub-bg text-pub-on-bg pt-8 sm:pt-14 pb-20 sm:pb-28">

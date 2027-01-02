@@ -170,7 +170,7 @@ Route::middleware(['auth', 'active'])->group(function () {
 
         Route::get('/blogs', [ShowcaseManagementController::class, 'blogsIndex'])->name('blogs.index');
         Route::get('/blogs/create', [ShowcaseManagementController::class, 'createBlog'])->name('blogs.create');
-        Route::post('/blogs/grammar-check', [ShowcaseManagementController::class, 'blogGrammarCheck'])->middleware('throttle:30,1')->name('blogs.grammar-check');
+        Route::post('/blogs/grammar-check', [ShowcaseManagementController::class, 'blogGrammarCheck'])->middleware('throttle:60,1')->name('blogs.grammar-check');
         Route::post('/blogs', [ShowcaseManagementController::class, 'storeBlog'])->name('blogs.store');
         Route::get('/blogs/{blog}/edit', [ShowcaseManagementController::class, 'editBlog'])->name('blogs.edit');
         Route::put('/blogs/{blog}', [ShowcaseManagementController::class, 'updateBlog'])->name('blogs.update');

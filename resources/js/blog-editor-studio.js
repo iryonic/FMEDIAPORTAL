@@ -110,7 +110,51 @@ const MISSPELLINGS = {
     experince: 'experience',
     tecnology: 'technology',
     technlogy: 'technology',
+    speling: 'spelling',
+    wrting: 'writing',
+    realy: 'really',
+    qucik: 'quick',
+    artice: 'article',
+    gramativcal: 'grammatical',
+    mistaek: 'mistake',
+    mistaks: 'mistakes',
+    occure: 'occur',
+    lattest: 'latest',
+    fetaured: 'featured',
+    channle: 'channel',
+    simplfy: 'simplify',
+    conusing: 'confusing',
+    confusng: 'confusing',
+    ocuur: 'occur',
+    beautifull: 'beautiful',
+    proffesional: 'professional',
+    importent: 'important',
+    differnt: 'different',
+    informtion: 'information',
+    govenment: 'government',
+    publsih: 'publish',
+    pbulish: 'publish',
+    artilce: 'article',
+    upadte: 'update',
+    messaeg: 'message',
 };
+
+const NEWSROOM_ALLOWLIST = new Set([
+    'fmmedia', 'fm', 'srinagar', 'kashmir', 'ladakh', 'jammu', 'delhi', 'mumbai', 'bengaluru', 'kolkata', 'chennai', 'hyderabad',
+    'upi', 'whatsapp', 'youtube', 'linkedin', 'tiktok', 'instagram', 'threads', 'reels', 'shorts', 'facebook', 'google',
+    'seo', 'saas', 'api', 'pdf', 'url', 'faq', 'cms', 'crm', 'roi', 'kpi', 'b2b', 'b2c', 'json', 'html', 'css', 'php', 'ai',
+    'microgrid', 'microgrids', 'fy25', 'fy26', 'fy27', 'yoy', 'qoq', 'fmcg', 'ott',
+]);
+
+function loadCustomDictionary() {
+    try {
+        const raw = localStorage.getItem('fm_blog_custom_dict');
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.filter((w) => typeof w === 'string' && w.trim() !== '') : [];
+    } catch (_) {
+        return [];
+    }
+}
 
 const US_TO_UK_SPELLING = {
     customization: 'customisation',
@@ -508,7 +552,31 @@ export function blogRichComposer(cfg) {
         studioTab: 'write',
         focusMode: false,
         mode: 'visual',
+        advancedOpen: false,
+        advancedTab: cfg.initialAdvancedTab || 'blocks',
+        publishStatus: cfg.status || 'published',
+        spellCheckEnabled: cfg.spellCheckEnabled !== false,
+        liveIssueCount: 0,
+        liveCheckStatus: 'idle',
+        liveBreakdown: { spelling: 0, grammar: 0, style: 0 },
+        writingScore: 100,
+        qcFilter: 'all',
+        customDictionary: loadCustomDictionary(),
+        spellPopover: { visible: false, top: 0, left: 0, match: null },
+        _liveMatches: [],
+        _cloudMatches: [],
+        _lastCloudText: '',
+        _cloudTimer: null,
+        _cloudAbort: null,
+        _cloudCooldownUntil: 0,
+        _hlTimer: null,
+        _issueCursorIdx: -1,
         findOpen: false,
+
+        get filteredQcIssues() {
+            if (this.qcFilter === 'all') return this.qcIssues;
+            return this.qcIssues.filter((i) => i.kind === this.qcFilter);
+        },
         outlineOpen: false,
         findQuery: '',
         replaceQuery: '',
@@ -521,7 +589,7 @@ export function blogRichComposer(cfg) {
         seoTitle: cfg.seoTitle || '',
         seoDescription: cfg.seoDescription || '',
         accentColor: cfg.accentColor || (window.BrandTheme?.primary ? window.BrandTheme.primary() : '#673DE6'),
-        bodyHtml: cfg.bodyHtml || '',
+        bodyHtml: cfg.bodyHtml ?? '',
         galleryIds: cfg.galleryIds || [],
         coverPreview: cfg.coverPreview || '',
         sections: (cfg.sections || []).map((s) => ({ ...s, _collapsed: false })),
@@ -640,23 +708,513 @@ export function blogRichComposer(cfg) {
         ],
 
         init() {
-            if (!this.bodyHtml) {
-                this.bodyHtml = '<p>Write your opening lead paragraph here...</p>';
-            }
             if (this.$refs.visualEditor) {
-                this.$refs.visualEditor.innerHTML = this.bodyHtml;
+                this.$refs.visualEditor.innerHTML = (this.bodyHtml && this.bodyHtml.trim() !== '')
+                    ? this.bodyHtml
+                    : '<p></p>';
                 this.protectFiguresInEditor();
             }
             document.addEventListener('selectionchange', () => {
-                if (this.mode === 'visual' && this.studioTab === 'write') {
+                if (this.mode === 'visual') {
                     this.updateActiveFormats();
                     this.updateSelectionBubble();
                 }
             });
             this.updateMetrics();
             this.refreshOutline();
-            this.runProofread();
+            if (this.spellCheckEnabled) {
+                this.runProofread();
+                this.scheduleLiveHighlights(30);
+                this.scheduleLiveCloudCheck(600);
+            }
             this.checkForLocalBackup();
+        },
+
+        clearLiveHighlights() {
+            this._liveMatches = [];
+            this._cloudMatches = [];
+            this._lastCloudText = '';
+            clearTimeout(this._cloudTimer);
+            if (this._cloudAbort) {
+                try { this._cloudAbort.abort(); } catch (_) {}
+                this._cloudAbort = null;
+            }
+            this.liveIssueCount = 0;
+            this.spellPopover.visible = false;
+            try {
+                if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+                    CSS.highlights.delete('fm-spelling');
+                    CSS.highlights.delete('fm-grammar');
+                }
+            } catch (_) {}
+        },
+
+        buildEditorTextMap() {
+            const ed = this.$refs.visualEditor;
+            if (!ed) return { text: '', segments: [] };
+            const segments = [];
+            let flat = '';
+            let lastBlock = null;
+            const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT, {
+                acceptNode: (n) => {
+                    if (!n.nodeValue) return NodeFilter.FILTER_REJECT;
+                    const p = n.parentElement;
+                    if (!p || p.closest('[data-editor-ui="remove-figure"], button, script, style, code')) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                    return NodeFilter.FILTER_ACCEPT;
+                },
+            });
+            let node;
+            while ((node = walker.nextNode())) {
+                const block = node.parentElement?.closest('p,h1,h2,h3,h4,li,blockquote,td,th,figcaption,.editorial-callout');
+                if (lastBlock && block && block !== lastBlock && flat.length > 0 && !flat.endsWith('\n')) {
+                    flat += '\n';
+                }
+                lastBlock = block || lastBlock;
+                const start = flat.length;
+                flat += node.nodeValue;
+                segments.push({ node, flatStart: start, flatEnd: flat.length });
+            }
+            return { text: flat, segments };
+        },
+
+        scheduleLiveCloudCheck(delay = 900) {
+            if (!this.spellCheckEnabled || this.mode !== 'visual' || !cfg.grammarCheckUrl) return;
+            clearTimeout(this._cloudTimer);
+            this._cloudTimer = setTimeout(() => this.runLiveCloudCheck(false), delay);
+        },
+
+        async runLiveCloudCheck(force = false) {
+            if (!this.spellCheckEnabled || this.mode !== 'visual' || !this.$refs.visualEditor) return null;
+            if (!force && Date.now() < this._cloudCooldownUntil) {
+                return null;
+            }
+            const { text } = this.buildEditorTextMap();
+            const trimmed = text.trim();
+            if (trimmed.length < 3) {
+                this._cloudMatches = [];
+                this._lastCloudText = trimmed;
+                this.liveCheckStatus = 'idle';
+                this.updateLiveHighlights();
+                this.runProofread();
+                return [];
+            }
+            if (!force && trimmed === this._lastCloudText) {
+                return this._cloudMatches;
+            }
+            this._lastCloudText = trimmed;
+            this.liveCheckStatus = 'checking';
+
+            if (this._cloudAbort) {
+                try { this._cloudAbort.abort(); } catch (_) {}
+            }
+            this._cloudAbort = new AbortController();
+
+            try {
+                const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                const res = await fetch(cfg.grammarCheckUrl, {
+                    method: 'POST',
+                    signal: this._cloudAbort.signal,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': csrf,
+                    },
+                    body: JSON.stringify({
+                        text: text.slice(0, 24000),
+                        language: this.articleSettings.spelling_locale || 'en-US',
+                    }),
+                });
+                if (!res.ok) {
+                    if (res.status === 429) this._cloudCooldownUntil = Date.now() + 15000;
+                    this.liveCheckStatus = 'offline';
+                    return null;
+                }
+                const data = await res.json().catch(() => null);
+                if (!data || data.source !== 'languagetool' || !Array.isArray(data.matches)) {
+                    if (data?.source === 'rate_limited') this._cloudCooldownUntil = Date.now() + 15000;
+                    this.liveCheckStatus = 'offline';
+                    return null;
+                }
+                this._cloudMatches = data.matches;
+                this.updateLiveHighlights();
+                this.runProofread();
+                return data.matches;
+            } catch (err) {
+                if (err?.name !== 'AbortError') {
+                    this._lastCloudText = '';
+                    this._cloudCooldownUntil = Date.now() + 15000;
+                    this.liveCheckStatus = 'offline';
+                }
+                return null;
+            }
+        },
+
+        isAllowedWord(word) {
+            const clean = String(word || '').trim().toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+            if (!clean) return false;
+            if (NEWSROOM_ALLOWLIST.has(clean)) return true;
+            return this.customDictionary.some((w) => w.toLowerCase() === clean);
+        },
+
+        addWordToDictionary(word) {
+            const clean = String(word || '').trim();
+            if (!clean) return;
+            if (!this.customDictionary.some((w) => w.toLowerCase() === clean.toLowerCase())) {
+                this.customDictionary = [...this.customDictionary, clean].sort((a, b) => a.localeCompare(b));
+                try {
+                    localStorage.setItem('fm_blog_custom_dict', JSON.stringify(this.customDictionary));
+                } catch (_) {}
+            }
+            this.updateLiveHighlights();
+            this.runProofread();
+            window.AppToast?.success(`Added "${clean}" to personal dictionary.`);
+        },
+
+        addWordToDictionaryFromPopover() {
+            const word = this.spellPopover.match?.original;
+            if (!word) return;
+            this.spellPopover.visible = false;
+            this.addWordToDictionary(word);
+        },
+
+        removeDictionaryWord(word) {
+            this.customDictionary = this.customDictionary.filter((w) => w.toLowerCase() !== String(word || '').toLowerCase());
+            try {
+                localStorage.setItem('fm_blog_custom_dict', JSON.stringify(this.customDictionary));
+            } catch (_) {}
+            this.updateLiveHighlights();
+            this.runProofread();
+        },
+
+        switchLocale(code) {
+            this.articleSettings.spelling_locale = code;
+            this._lastCloudText = '';
+            this._cloudCooldownUntil = 0;
+            this.updateLiveHighlights();
+            this.runProofread();
+            this.scheduleLiveCloudCheck(120);
+        },
+
+        scheduleLiveHighlights(delay = 100) {
+            if (!this.spellCheckEnabled) {
+                this.clearLiveHighlights();
+                return;
+            }
+            clearTimeout(this._hlTimer);
+            this._hlTimer = setTimeout(() => this.updateLiveHighlights(), delay);
+        },
+
+        updateLiveHighlights() {
+            const ed = this.$refs.visualEditor;
+            if (!this.spellCheckEnabled || this.mode !== 'visual' || !ed) {
+                this.clearLiveHighlights();
+                return;
+            }
+
+            const locale = this.articleSettings.spelling_locale || 'en-US';
+            const ignored = new Set(this.ignoredQcKeys || []);
+            const matches = [];
+            const spellingRanges = [];
+            const grammarRanges = [];
+            const styleRanges = [];
+
+            const pushMatch = (node, start, len, ruleId, category, kind, message, replacements) => {
+                if (!node || !node.isConnected || len <= 0) return;
+                const maxLen = (node.nodeValue || '').length;
+                if (start < 0 || start + len > maxLen) return;
+                const orig = node.nodeValue.slice(start, start + len);
+                if (kind === 'spelling' && this.isAllowedWord(orig)) return;
+                const key = `body|${ruleId}|${orig.toLowerCase()}`;
+                if (ignored.has(key)) return;
+                const dup = matches.some((m) => m.node === node && !(start + len <= m.start || start >= m.end));
+                if (dup) return;
+                const repList = Array.isArray(replacements)
+                    ? replacements.filter((r) => typeof r === 'string' && r !== '' && r !== orig).slice(0, 4)
+                    : (replacements && replacements !== orig ? [replacements] : []);
+                const range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, start + len);
+                matches.push({
+                    id: `${ruleId}_${start}_${matches.length}`,
+                    key,
+                    node,
+                    start,
+                    end: start + len,
+                    original: orig,
+                    replacement: repList[0] || null,
+                    replacements: repList,
+                    category,
+                    kind,
+                    message,
+                    range,
+                });
+                if (kind === 'spelling') spellingRanges.push(range);
+                else if (kind === 'style') styleRanges.push(range);
+                else grammarRanges.push(range);
+            };
+
+            const { text: currentFlat, segments } = this.buildEditorTextMap();
+
+            // 1. Instant local dictionary, grammar & clarity rules (<5ms)
+            for (const seg of segments) {
+                const textNode = seg.node;
+                const text = textNode.nodeValue || '';
+                if (!text.trim()) continue;
+
+                const wordRx = /\b([A-Za-z]{2,})\b/g;
+                let wm;
+                while ((wm = wordRx.exec(text)) !== null) {
+                    const raw = wm[1];
+                    const lower = raw.toLowerCase();
+                    if (MISSPELLINGS[lower]) {
+                        const fix = preserveCase(raw, MISSPELLINGS[lower]);
+                        pushMatch(textNode, wm.index, raw.length, 'typo', 'Spelling', 'spelling', `Possible misspelling — did you mean "${fix}"?`, [fix]);
+                    } else if ((locale === 'en-IN' || locale === 'en-GB') && US_TO_UK_SPELLING[lower]) {
+                        const fix = preserveCase(raw, US_TO_UK_SPELLING[lower]);
+                        pushMatch(textNode, wm.index, raw.length, 'locale_us', 'Locale Style', 'style', `Prefer "${fix}" in ${locale} English?`, [fix]);
+                    } else if (locale === 'en-US' && UK_TO_US_SPELLING[lower]) {
+                        const fix = preserveCase(raw, UK_TO_US_SPELLING[lower]);
+                        pushMatch(textNode, wm.index, raw.length, 'locale_uk', 'Locale Style', 'style', `Prefer "${fix}" in US English?`, [fix]);
+                    }
+                }
+
+                const repeatRx = /\b([A-Za-z]{2,})\s+\1\b/gi;
+                let rm;
+                while ((rm = repeatRx.exec(text)) !== null) {
+                    pushMatch(textNode, rm.index, rm[0].length, 'repeat', 'Grammar', 'grammar', `Repeated word "${rm[1]}".`, [rm[1]]);
+                }
+
+                const artRx = /\b(an?)\s+([A-Za-z]{2,})\b/gi;
+                let am;
+                while ((am = artRx.exec(text)) !== null) {
+                    const art = am[1];
+                    const word = am[2];
+                    const la = art.toLowerCase();
+                    const vowelSound = (/^[aeiou]/i.test(word) && !VOWEL_CONSONANT_EXCEPTIONS.test(word)) || SILENT_H_WORDS.test(word);
+                    if (la === 'a' && vowelSound) {
+                        const fix = `${preserveCase(art, 'an')} ${word}`;
+                        pushMatch(textNode, am.index, am[0].length, 'article_an', 'Grammar', 'grammar', `Use "an" before "${word}".`, [fix]);
+                    } else if (la === 'an' && !vowelSound) {
+                        const fix = `${preserveCase(art, 'a')} ${word}`;
+                        pushMatch(textNode, am.index, am[0].length, 'article_a', 'Grammar', 'grammar', `Use "a" before "${word}".`, [fix]);
+                    }
+                }
+
+                const ofRx = /\b(should|could|would|must|might)\s+of\b/gi;
+                let om;
+                while ((om = ofRx.exec(text)) !== null) {
+                    const fix = `${om[1]} have`;
+                    pushMatch(textNode, om.index, om[0].length, 'modal_of', 'Grammar', 'grammar', `Use "${fix}" instead of "${om[0]}".`, [fix]);
+                }
+
+                const lowerIRx = /(^|[\s(])(i)(?=[\s.,!?;:)'"])/g;
+                let im;
+                while ((im = lowerIRx.exec(text)) !== null) {
+                    pushMatch(textNode, im.index + im[1].length, 1, 'lower_i', 'Grammar', 'grammar', 'Capitalize pronoun "I".', ['I']);
+                }
+
+                const capRx = /([.!?]\s+)([a-z][a-z]{1,})/g;
+                let cm;
+                while ((cm = capRx.exec(text)) !== null) {
+                    const before = text.slice(Math.max(0, cm.index - 6), cm.index + 1).toLowerCase();
+                    if (/(e\.g\.|i\.e\.|etc\.|vs\.)$/.test(before)) continue;
+                    const idx = cm.index + cm[1].length;
+                    const word = cm[2];
+                    const capped = word[0].toUpperCase() + word.slice(1);
+                    pushMatch(textNode, idx, word.length, 'sentence_cap', 'Grammar', 'grammar', `Start sentence with "${capped}".`, [capped]);
+                }
+
+                const spRx = /\s+([,.;!?])(?=\s|$)/g;
+                let sm;
+                while ((sm = spRx.exec(text)) !== null) {
+                    pushMatch(textNode, sm.index, sm[0].length, 'space_before_punct', 'Punctuation', 'grammar', `Remove extra space before "${sm[1]}".`, [sm[1]]);
+                }
+
+                WORDY_PHRASES.forEach((rule, idx) => {
+                    const rx = new RegExp(rule.pattern.source, rule.pattern.flags);
+                    let wm2;
+                    while ((wm2 = rx.exec(text)) !== null) {
+                        const fix = preserveCase(wm2[0], rule.replace);
+                        pushMatch(textNode, wm2.index, wm2[0].length, `wordy_${idx}`, 'Clarity', 'style', `${rule.note}`, [fix]);
+                    }
+                });
+            }
+
+            // 2. Full live LanguageTool spelling, grammar & style matches (up to 4 suggestions each)
+            if (currentFlat.trim() === this._lastCloudText && this._cloudMatches.length > 0) {
+                for (const m of this._cloudMatches) {
+                    const off = Number(m.offset);
+                    const len = Number(m.length);
+                    if (Number.isNaN(off) || Number.isNaN(len) || len <= 0) continue;
+                    const endOff = off + len;
+                    const startSeg = segments.find((s) => off >= s.flatStart && off < s.flatEnd);
+                    const endSeg = segments.find((s) => endOff > s.flatStart && endOff <= s.flatEnd);
+                    if (!startSeg || !endSeg || startSeg !== endSeg) continue;
+                    const localStart = off - startSeg.flatStart;
+                    const kind = ['spelling', 'style', 'grammar'].includes(m.kind)
+                        ? m.kind
+                        : (String(m.issueType || '').toLowerCase() === 'misspelling' ? 'spelling' : 'grammar');
+                    pushMatch(
+                        startSeg.node,
+                        localStart,
+                        len,
+                        m.ruleId || (kind === 'spelling' ? 'lt_spell' : 'lt_grammar'),
+                        m.category || (kind === 'spelling' ? 'Spelling' : (kind === 'style' ? 'Style' : 'Grammar')),
+                        kind,
+                        m.message || m.shortMessage || (kind === 'spelling' ? 'Possible spelling mistake.' : 'Possible grammar suggestion.'),
+                        Array.isArray(m.replacements) ? m.replacements : []
+                    );
+                }
+            }
+
+            this._liveMatches = matches;
+            const breakdown = { spelling: 0, grammar: 0, style: 0 };
+            matches.forEach((m) => { breakdown[m.kind] = (breakdown[m.kind] || 0) + 1; });
+            this.liveBreakdown = breakdown;
+            this.liveIssueCount = matches.length;
+            this.writingScore = Math.max(0, Math.min(100, 100 - breakdown.spelling * 5 - breakdown.grammar * 3 - breakdown.style * 1));
+            if (this.liveCheckStatus !== 'offline') {
+                this.liveCheckStatus = matches.length > 0 ? 'issues' : (currentFlat.trim().length >= 3 ? 'clean' : 'idle');
+            }
+
+            try {
+                if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof window.Highlight === 'function') {
+                    if (spellingRanges.length > 0) CSS.highlights.set('fm-spelling', new window.Highlight(...spellingRanges));
+                    else CSS.highlights.delete('fm-spelling');
+
+                    if (grammarRanges.length > 0) CSS.highlights.set('fm-grammar', new window.Highlight(...grammarRanges));
+                    else CSS.highlights.delete('fm-grammar');
+
+                    if (styleRanges.length > 0) CSS.highlights.set('fm-style', new window.Highlight(...styleRanges));
+                    else CSS.highlights.delete('fm-style');
+                }
+            } catch (_) {}
+        },
+
+        showPopoverForMatch(hit) {
+            const wrap = this.$refs.canvasWrap;
+            if (!hit || !wrap) {
+                this.spellPopover.visible = false;
+                return;
+            }
+            const rect = hit.range.getBoundingClientRect();
+            const wrapRect = wrap.getBoundingClientRect();
+            const rawLeft = rect.left - wrapRect.left + rect.width / 2;
+            const clampedLeft = Math.max(142, Math.min(wrapRect.width - 142, rawLeft));
+            this.spellPopover = {
+                visible: true,
+                top: Math.max(8, rect.bottom - wrapRect.top + 8),
+                left: clampedLeft,
+                match: hit,
+            };
+        },
+
+        checkSpellPopoverAtCaret() {
+            if (!this.spellCheckEnabled || this.mode !== 'visual' || !this._liveMatches.length) {
+                this.spellPopover.visible = false;
+                return;
+            }
+            const sel = window.getSelection();
+            if (!sel || !sel.rangeCount || !sel.isCollapsed) {
+                this.spellPopover.visible = false;
+                return;
+            }
+            const node = sel.anchorNode;
+            const offset = sel.anchorOffset;
+            const hit = this._liveMatches.find((m) => m.node === node && offset >= m.start && offset <= m.end);
+            if (!hit) {
+                this.spellPopover.visible = false;
+                return;
+            }
+            this.showPopoverForMatch(hit);
+        },
+
+        jumpToNextLiveIssue() {
+            if (this.mode !== 'visual') this.setEditorMode('visual');
+            if (!this._liveMatches.length) {
+                window.AppToast?.info('No inline issues flagged in your article.');
+                return;
+            }
+            this._issueCursorIdx = (this._issueCursorIdx + 1) % this._liveMatches.length;
+            const hit = this._liveMatches[this._issueCursorIdx];
+            if (!hit || !hit.node || !hit.node.isConnected) return;
+            const el = hit.node.parentElement;
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            this.$nextTick(() => {
+                this.showPopoverForMatch(hit);
+            });
+        },
+
+        focusIssueInEditor(issue) {
+            if (this.mode !== 'visual') this.setEditorMode('visual');
+            const needle = (issue?.original || '').toLowerCase();
+            const hit = this._liveMatches.find((m) => m.original.toLowerCase() === needle) || this._liveMatches[0];
+            if (hit && hit.node && hit.node.isConnected) {
+                hit.node.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                setTimeout(() => this.showPopoverForMatch(hit), 180);
+            }
+        },
+
+        applySpellPopoverFix(chosenRep = null) {
+            const hit = this.spellPopover.match;
+            const rep = chosenRep || hit?.replacement;
+            if (!hit || !rep || !hit.node || !hit.node.isConnected) {
+                this.spellPopover.visible = false;
+                return;
+            }
+            try {
+                const range = document.createRange();
+                range.setStart(hit.node, hit.start);
+                range.setEnd(hit.node, hit.end);
+                const sel = window.getSelection();
+                if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                }
+                // Use native insertText so Ctrl+Z undoes the fix seamlessly!
+                const inserted = document.execCommand && document.execCommand('insertText', false, rep);
+                if (!inserted) {
+                    const replacementNode = document.createTextNode(rep);
+                    range.deleteContents();
+                    range.insertNode(replacementNode);
+                    if (sel) {
+                        const nextRange = document.createRange();
+                        nextRange.setStartAfter(replacementNode);
+                        nextRange.collapse(true);
+                        sel.removeAllRanges();
+                        sel.addRange(nextRange);
+                    }
+                }
+                this.spellPopover.visible = false;
+                this.onVisualInput();
+                this.updateLiveHighlights();
+            } catch (_) {
+                this.spellPopover.visible = false;
+            }
+        },
+
+        ignoreSpellPopoverMatch() {
+            const hit = this.spellPopover.match;
+            if (!hit) return;
+            if (!this.ignoredQcKeys.includes(hit.key)) {
+                this.ignoredQcKeys.push(hit.key);
+            }
+            this.spellPopover.visible = false;
+            this.updateLiveHighlights();
+            this.runProofread();
+        },
+
+        saveWithStatus(nextStatus) {
+            if (nextStatus) {
+                this.publishStatus = nextStatus;
+            }
+            this.syncBeforeSubmit();
+            this.$nextTick(() => {
+                const form = document.getElementById('blog-studio-form');
+                if (form) form.requestSubmit ? form.requestSubmit() : form.submit();
+            });
         },
 
         storageKey() {
@@ -847,6 +1405,7 @@ export function blogRichComposer(cfg) {
                 }
                 return;
             }
+            requestAnimationFrame(() => this.checkSpellPopoverAtCaret());
         },
 
         setEditorMode(nextMode) {
@@ -859,8 +1418,11 @@ export function blogRichComposer(cfg) {
                     if (this.$refs.visualEditor) {
                         this.$refs.visualEditor.innerHTML = this.bodyHtml;
                         this.protectFiguresInEditor();
+                        this.scheduleLiveHighlights(30);
                     }
                 });
+            } else {
+                this.clearLiveHighlights();
             }
             this.updateMetrics();
             this.refreshOutline();
@@ -873,14 +1435,22 @@ export function blogRichComposer(cfg) {
             this.updateMetrics();
             this.refreshOutline();
             this.scheduleLocalBackup();
-            this.scheduleProofread();
+            if (this.spellCheckEnabled) {
+                this.scheduleLiveHighlights(100);
+                this.scheduleLiveCloudCheck(900);
+                this.scheduleProofread();
+            }
         },
 
         onSourceInput() {
             this.updateMetrics();
             this.refreshOutline();
             this.scheduleLocalBackup();
-            this.scheduleProofread();
+            if (this.spellCheckEnabled) {
+                this.scheduleLiveHighlights(100);
+                this.scheduleLiveCloudCheck(900);
+                this.scheduleProofread();
+            }
         },
 
         syncBeforeSubmit() {
@@ -1277,95 +1847,83 @@ export function blogRichComposer(cfg) {
                 locale: this.articleSettings.spelling_locale || 'en-IN',
                 ignoredKeys: this.ignoredQcKeys,
             });
-            this.qcIssues = res.issues;
+
+            const localFiltered = res.issues
+                .filter((i) => !(i.category === 'Spelling' && this.isAllowedWord(i.original)))
+                .map((i) => {
+                    const kind = i.category === 'Spelling'
+                        ? 'spelling'
+                        : (['Clarity', 'Locale Style', 'Readability'].includes(i.category) ? 'style' : 'grammar');
+                    return {
+                        ...i,
+                        kind,
+                        replacements: i.replacement ? [i.replacement] : [],
+                    };
+                });
+
+            // Merge live LanguageTool cloud matches cleanly so inline underlines and panel stay 100% synced
+            const seen = new Set(localFiltered.map((i) => i.original.toLowerCase()));
+            const merged = [...localFiltered];
+            (this._cloudMatches || []).forEach((m, idx) => {
+                const orig = (m.contextText || '').slice(m.contextOffset, m.contextOffset + m.contextLength);
+                if (!orig || seen.has(orig.toLowerCase())) return;
+                const kind = ['spelling', 'style', 'grammar'].includes(m.kind)
+                    ? m.kind
+                    : (String(m.issueType || '').toLowerCase() === 'misspelling' ? 'spelling' : 'grammar');
+                if (kind === 'spelling' && this.isAllowedWord(orig)) return;
+                const key = `body|${m.ruleId || kind}|${orig.toLowerCase()}`;
+                if (this.ignoredQcKeys.includes(key)) return;
+                const reps = Array.isArray(m.replacements) ? m.replacements.slice(0, 4) : [];
+                seen.add(orig.toLowerCase());
+                merged.push({
+                    id: `lt_${idx}_${orig}`,
+                    key,
+                    fieldId: 'body',
+                    fieldLabel: 'Article Body',
+                    category: m.category || (kind === 'spelling' ? 'Spelling' : (kind === 'style' ? 'Style' : 'Grammar')),
+                    kind,
+                    severity: kind === 'spelling' ? 'error' : (kind === 'style' ? 'suggestion' : 'warning'),
+                    original: orig,
+                    replacement: reps[0] || null,
+                    replacements: reps,
+                    message: m.message || m.shortMessage || 'Suggested edit.',
+                    snippet: {
+                        before: (m.contextText || '').slice(0, m.contextOffset),
+                        match: orig,
+                        after: (m.contextText || '').slice(m.contextOffset + m.contextLength),
+                    },
+                    isHtmlTarget: true,
+                    canAutoFix: reps.length > 0 && reps[0] !== orig,
+                });
+            });
+
+            this.qcIssues = merged;
             this.qcStats = res.stats;
         },
 
         async runDeepGrammarCheck() {
-            if (!window.FmBlogStudio) return;
-            this.runProofread();
             this.deepChecking = true;
             this.deepCheckNote = '';
-
-            const sectionsText = this.sections
-                .filter((s) => s.enabled)
-                .map((s) => [s.title, window.FmBlogStudio.stripHtmlToBlocks(s.body_html || ''), s.quote_text, s.description].filter(Boolean).join('\n'))
-                .join('\n\n');
-
-            const combined = [
-                this.title,
-                this.subtitle,
-                this.excerpt,
-                window.FmBlogStudio.stripHtmlToBlocks(this.bodyHtml),
-                sectionsText,
-            ].filter(Boolean).join('\n\n');
-
-            if (combined.trim().length < 5) {
-                this.deepChecking = false;
-                this.deepCheckNote = 'Write a few sentences first before running a deep cloud grammar check.';
-                return;
-            }
-
+            this._cloudCooldownUntil = 0;
             try {
-                const res = await fetch(cfg.grammarCheckUrl, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json',
-                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
-                    },
-                    body: JSON.stringify({
-                        text: combined.slice(0, 24000),
-                        language: this.articleSettings.spelling_locale || 'en-IN',
-                    }),
-                });
-
-                const data = await res.json();
-                if (!res.ok || data.source !== 'languagetool') {
-                    this.deepCheckNote = 'Deep cloud LanguageTool service is currently unreachable; displaying instant local checks.';
-                    return;
+                const matches = await this.runLiveCloudCheck(true);
+                if (matches === null) {
+                    this.deepCheckNote = 'LanguageTool is temporarily unavailable — showing instant local checks.';
+                } else {
+                    const count = this.qcIssues.length;
+                    this.deepCheckNote = count > 0
+                        ? `Full scan complete — ${count} suggestion(s) highlighted inline.`
+                        : 'Full scan complete — no spelling or grammar issues found.';
                 }
-
-                const existingSignatures = new Set(this.qcIssues.map((i) => i.original.toLowerCase()));
-                let added = 0;
-                (data.matches || []).forEach((m, idx) => {
-                    const orig = (m.contextText || '').slice(m.contextOffset, m.contextOffset + m.contextLength);
-                    const rep = (m.replacements && m.replacements[0]) || null;
-                    if (!orig || existingSignatures.has(orig.toLowerCase())) return;
-                    this.qcIssues.push({
-                        id: 'lt_' + idx + '_' + Date.now(),
-                        key: 'lt|' + orig.toLowerCase() + '|' + idx,
-                        fieldId: 'cloud_guess',
-                        fieldLabel: 'Deep Scan',
-                        category: m.category || 'Grammar',
-                        severity: m.issueType === 'misspelling' ? 'error' : 'warning',
-                        original: orig,
-                        replacement: rep,
-                        message: m.message || m.shortMessage,
-                        snippet: {
-                            before: (m.contextText || '').slice(0, m.contextOffset),
-                            match: orig,
-                            after: (m.contextText || '').slice(m.contextOffset + m.contextLength),
-                        },
-                        isHtmlTarget: true,
-                        canAutoFix: !!rep && rep !== orig,
-                    });
-                    added++;
-                });
-                this.deepCheckNote = added > 0
-                    ? `Deep LanguageTool scan added ${added} additional suggestion(s).`
-                    : 'Deep LanguageTool scan completed — no additional cloud issues found.';
-            } catch (e) {
-                this.deepCheckNote = 'Deep cloud check unavailable right now — showing instant local checks.';
             } finally {
                 this.deepChecking = false;
             }
         },
 
-        applyQcFix(issue) {
-            if (!issue.canAutoFix || !issue.replacement) return;
+        applyQcFix(issue, chosenReplacement = null) {
+            const rep = chosenReplacement || issue.replacement;
+            if (!rep) return;
             const search = issue.original;
-            const rep = issue.replacement;
             let changed = false;
 
             const replaceOnePlain = (val) => {
@@ -1431,19 +1989,20 @@ export function blogRichComposer(cfg) {
                 this.refreshOutline();
                 this.scheduleLocalBackup();
                 this.runProofread();
+                this.scheduleLiveHighlights(10);
                 window.AppToast?.success(`Updated "${search}" → "${rep}".`);
             }
         },
 
         fixAllSafeIssues() {
-            const autoFixable = this.qcIssues.filter((i) => i.canAutoFix && i.fieldId !== 'cloud_guess');
+            const autoFixable = this.qcIssues.filter((i) => i.canAutoFix && i.kind === 'spelling');
             let fixed = 0;
             autoFixable.forEach((issue) => {
                 this.applyQcFix(issue);
                 fixed++;
             });
             if (fixed > 0) {
-                window.AppToast?.success(`Applied ${fixed} automatic fix(es).`);
+                window.AppToast?.success(`Fixed ${fixed} spelling issue(s).`);
             }
         },
 
@@ -1452,6 +2011,7 @@ export function blogRichComposer(cfg) {
                 this.ignoredQcKeys.push(issue.key);
             }
             this.qcIssues = this.qcIssues.filter((i) => i.id !== issue.id);
+            this.scheduleLiveHighlights(10);
         },
 
         insertAssetIntoBody(asset, customCaption = '') {
@@ -1775,6 +2335,11 @@ export function blogRichComposer(cfg) {
                 event.preventDefault();
                 this.scheduleLocalBackup();
                 window.AppToast?.success('Draft saved locally.');
+                return;
+            }
+            if (mod && event.shiftKey && event.key === '.') {
+                event.preventDefault();
+                this.jumpToNextLiveIssue();
                 return;
             }
             if (mod && event.shiftKey && event.key.toLowerCase() === 'h') {

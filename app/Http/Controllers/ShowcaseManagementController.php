@@ -49,12 +49,24 @@ class ShowcaseManagementController extends Controller
 
     private function canPublishOrFeature(): bool
     {
-        return auth()->user()->hasAnyRole(['Super Admin', 'Admin']);
+        $user = auth()->user();
+        $overrides = is_array($user->permission_overrides) ? $user->permission_overrides : [];
+        if (! $user->hasRole('Super Admin') && array_key_exists('blog_editor.feature', $overrides)) {
+            return (bool) $overrides['blog_editor.feature'];
+        }
+
+        return $user->hasAnyRole(['Super Admin', 'Admin']);
     }
 
     private function canAutoPublish(): bool
     {
-        return $this->canPublishOrFeature() || SystemSetting::isAutoApproveEnabled();
+        $user = auth()->user();
+        $overrides = is_array($user->permission_overrides) ? $user->permission_overrides : [];
+        if (! $user->hasRole('Super Admin') && array_key_exists('blog_editor.publish', $overrides)) {
+            return (bool) $overrides['blog_editor.publish'];
+        }
+
+        return $user->hasAnyRole(['Super Admin', 'Admin']) || SystemSetting::isAutoApproveEnabled();
     }
 
     private function maxUploadKb(): int
@@ -621,9 +633,9 @@ class ShowcaseManagementController extends Controller
         }
 
         match ($request->string('sort', 'latest')->trim()->value()) {
-            'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at'),
-            'oldest' => $query->oldest(),
-            default => $query->latest(),
+            'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at')->orderByDesc('id'),
+            'oldest' => $query->oldest()->orderBy('id'),
+            default => $query->latest()->orderByDesc('id'),
         };
 
         $blogs = $query->paginate(12)->withQueryString();
@@ -636,6 +648,12 @@ class ShowcaseManagementController extends Controller
 
     private function blogEditorFormDependencies(?BlogPost $blog = null): array
     {
+        $editorOptions = \App\Support\AccessControl::blogEditorOptions(auth()->user());
+        $canPublish = $this->canAutoPublish();
+        $canFeature = $this->canPublishOrFeature();
+        $editorOptions['publish'] = $canPublish;
+        $editorOptions['feature'] = $canFeature;
+
         return [
             'blog' => $blog,
             'categories' => ContentCategory::orderBy('name')->get(),
@@ -646,8 +664,9 @@ class ShowcaseManagementController extends Controller
             'sectionTypes' => BlogPost::SECTION_TYPES,
             'headerAligns' => BlogPost::HEADER_ALIGNS,
             'canvasWidths' => BlogPost::CANVAS_WIDTHS,
-            'canPublish' => $this->canAutoPublish(),
-            'canFeature' => $this->canPublishOrFeature(),
+            'canPublish' => $canPublish,
+            'canFeature' => $canFeature,
+            'editorOptions' => $editorOptions,
             'autoApproveEnabled' => SystemSetting::isAutoApproveEnabled(),
             'maxUploadSizeMb' => max(5, (int) SystemSetting::get('max_upload_size_mb', 100)),
         ];
@@ -792,6 +811,7 @@ class ShowcaseManagementController extends Controller
             ? $this->uniqueSlug(BlogPost::class, $customSlugInput, $existing?->id)
             : ($existing?->slug ?? $this->uniqueSlug(BlogPost::class, $validated['title'], $existing?->id));
 
+        $editorOptions = \App\Support\AccessControl::blogEditorOptions(auth()->user());
         $canPublish = $this->canAutoPublish();
         $canFeature = $this->canPublishOrFeature();
         $status = $canPublish ? $validated['status'] : 'draft';
@@ -804,6 +824,33 @@ class ShowcaseManagementController extends Controller
                 : ($existing?->published_at ?? now());
         } else {
             $publishedAt = null;
+        }
+
+        // Enforce per-user blog editor permissions server-side (preserve existing values on edit when disallowed)
+        if (! $editorOptions['extra_blocks']) {
+            $sections = $existing?->content_sections ?? [];
+            $articleSettings = $existing ? $existing->resolved_settings : BlogPost::defaultArticleSettings();
+        }
+        if (! $editorOptions['seo']) {
+            $resolvedSlug = $existing?->slug ?? $this->uniqueSlug(BlogPost::class, $validated['title'], $existing?->id);
+            $validated['subtitle'] = $existing?->subtitle;
+            $validated['seo_title'] = $existing?->seo_title;
+            $validated['seo_description'] = $existing?->seo_description;
+        }
+        if (! $editorOptions['video_gallery']) {
+            $videoAssetId = $existing?->video_asset_id;
+            $videoUrl = $existing?->video_url;
+            $galleryIds = $existing?->gallery_media_ids ?? [];
+        }
+        if (! $editorOptions['metadata']) {
+            $validated['format_label'] = $existing?->format_label ?? 'Feature Article';
+            $validated['cover_caption'] = $existing?->cover_caption;
+            $validated['location_tag'] = $existing?->location_tag;
+            $validated['layout_style'] = $existing?->layout_style ?? 'standard';
+            $validated['accent_color'] = $existing?->accent_color;
+            if ($existing?->read_time_minutes) {
+                $readMinutes = $existing->read_time_minutes;
+            }
         }
 
         $autoExcerptSource = trim($plainBody !== '' ? $plainBody : collect($sections)->pluck('title')->filter()->implode(' • '));
@@ -834,8 +881,8 @@ class ShowcaseManagementController extends Controller
             'status' => $status,
             'is_featured' => $isFeatured,
             'is_breaking' => $isBreaking,
-            'show_toc' => $request->has('editor_customization_mounted') ? $request->boolean('show_toc') : true,
-            'show_author_box' => $request->has('editor_customization_mounted') ? $request->boolean('show_author_box') : true,
+            'show_toc' => ($editorOptions['extra_blocks'] && $request->has('editor_customization_mounted')) ? $request->boolean('show_toc') : (bool) ($existing?->show_toc ?? true),
+            'show_author_box' => ($editorOptions['extra_blocks'] && $request->has('editor_customization_mounted')) ? $request->boolean('show_author_box') : (bool) ($existing?->show_author_box ?? true),
             'seo_title' => ! empty($validated['seo_title']) ? trim($validated['seo_title']) : null,
             'seo_description' => ! empty($validated['seo_description']) ? trim($validated['seo_description']) : null,
             'published_at' => $publishedAt,
@@ -886,22 +933,48 @@ class ShowcaseManagementController extends Controller
 
         $language = $validated['language'] ?? 'en-IN';
         $ltLanguage = $language === 'en-US' ? 'en-US' : 'en-GB';
+        $text = $validated['text'];
+        $cacheKey = 'lt_check:'.$ltLanguage.':'.sha1($text);
+
+        $cached = \Illuminate\Support\Facades\Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return response()->json([
+                'source' => 'languagetool',
+                'cached' => true,
+                'language' => $language,
+                'matches' => $cached,
+            ]);
+        }
 
         try {
-            $res = Http::timeout(6)->connectTimeout(3)->asForm()->post('https://api.languagetool.org/v2/check', [
-                'text' => $validated['text'],
+            $res = Http::timeout(7)->connectTimeout(3)->asForm()->post('https://api.languagetool.org/v2/check', [
+                'text' => $text,
                 'language' => $ltLanguage,
                 'enabledOnly' => 'false',
             ]);
 
+            if ($res->status() === 429) {
+                return response()->json(['source' => 'rate_limited', 'cached' => false, 'matches' => []]);
+            }
+
             if ($res->failed()) {
-                return response()->json(['source' => 'unavailable', 'matches' => []]);
+                return response()->json(['source' => 'unavailable', 'cached' => false, 'matches' => []]);
             }
 
             $matches = collect($res->json('matches', []))
-                ->take(40)
+                ->take(50)
                 ->map(function ($m) {
+                    $issueType = strtolower((string) ($m['rule']['issueType'] ?? 'grammar'));
+                    $categoryId = strtoupper((string) ($m['rule']['category']['id'] ?? ''));
+                    $kind = match (true) {
+                        $issueType === 'misspelling' || $categoryId === 'TYPOS' => 'spelling',
+                        in_array($issueType, ['style', 'locale-violation', 'duplication', 'whitespace', 'non-conformance'], true)
+                            || in_array($categoryId, ['STYLE', 'REDUNDANCY', 'PLAIN_ENGLISH', 'COLLOQUIALISMS'], true) => 'style',
+                        default => 'grammar',
+                    };
+
                     return [
+                        'ruleId' => (string) ($m['rule']['id'] ?? 'LT_RULE'),
                         'message' => (string) ($m['message'] ?? ''),
                         'shortMessage' => (string) ($m['shortMessage'] ?? ''),
                         'offset' => (int) ($m['offset'] ?? 0),
@@ -909,20 +982,25 @@ class ShowcaseManagementController extends Controller
                         'contextText' => (string) ($m['context']['text'] ?? ''),
                         'contextOffset' => (int) ($m['context']['offset'] ?? 0),
                         'contextLength' => (int) ($m['context']['length'] ?? 0),
-                        'replacements' => collect($m['replacements'] ?? [])->pluck('value')->filter()->take(4)->values()->all(),
-                        'category' => (string) ($m['rule']['category']['name'] ?? 'Grammar'),
-                        'issueType' => (string) ($m['rule']['issueType'] ?? 'grammar'),
+                        'replacements' => collect($m['replacements'] ?? [])->pluck('value')->filter()->unique()->take(4)->values()->all(),
+                        'category' => (string) ($m['rule']['category']['name'] ?? ucfirst($kind)),
+                        'issueType' => $issueType,
+                        'kind' => $kind,
                     ];
                 })
                 ->values()
                 ->all();
 
+            \Illuminate\Support\Facades\Cache::put($cacheKey, $matches, now()->addMinutes(15));
+
             return response()->json([
                 'source' => 'languagetool',
+                'cached' => false,
+                'language' => $language,
                 'matches' => $matches,
             ]);
         } catch (\Throwable $e) {
-            return response()->json(['source' => 'unavailable', 'matches' => []]);
+            return response()->json(['source' => 'unavailable', 'cached' => false, 'matches' => []]);
         }
     }
 

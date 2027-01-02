@@ -3,6 +3,13 @@ import Alpine from 'alpinejs';
 window.Alpine = Alpine;
 window.initLucide = () => {};
 
+// Silence Alpine.js v3 internal rejection when an x-transition is interrupted by rapid state toggles.
+window.addEventListener('unhandledrejection', (event) => {
+    if (event.reason && event.reason.isFromCancelledTransition === true) {
+        event.preventDefault();
+    }
+});
+
 // Micro-Scroll Choreography & Progress Engine for Public Pages
 window.initScrollMotion = () => {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

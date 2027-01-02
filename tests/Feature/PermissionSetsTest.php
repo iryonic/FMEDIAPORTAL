@@ -96,4 +96,68 @@ class PermissionSetsTest extends TestCase
         $this->assertTrue($restoredCreator->can('content.create'));
         $this->assertFalse($restoredCreator->can('analytics.view'));
     }
+
+    public function test_super_admin_can_customize_per_user_blog_editor_options(): void
+    {
+        $superAdmin = User::where('email', 'irfan.manzoor@fmmedia.in')->firstOrFail();
+        $creator = User::where('email', 'towseef.dar@fmmedia.in')->firstOrFail();
+
+        // /team/permissions displays Blog Editor Options toggles
+        $this->actingAs($superAdmin)
+            ->get('/team/permissions')
+            ->assertStatus(200)
+            ->assertSee('Blog Editor Options')
+            ->assertSee('Real-time spell &amp; grammar check', false);
+
+        // Creator defaults: spell_check & media_upload ON; seo, extra_blocks, publish OFF
+        $defaultHtml = $this->actingAs($creator)->get('/manage/blogs/create')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('::highlight(fm-spelling)', $defaultHtml);
+        $this->assertStringContainsString('Check spelling', $defaultHtml);
+        $this->assertStringContainsString('Add photo', $defaultHtml);
+        $this->assertStringNotContainsString('SEO &amp; link', $defaultHtml);
+        $this->assertStringNotContainsString('Extra blocks', $defaultHtml);
+
+        // Super Admin enables SEO and disables spell_check & media_upload for this Creator
+        $permsPayload = AccessControl::effectivePermissions($creator);
+        $permsPayload['blog_editor.seo'] = true;
+        $permsPayload['blog_editor.spell_check'] = false;
+        $permsPayload['blog_editor.media_upload'] = false;
+        $permsPayload['blog_editor.extra_blocks'] = false;
+
+        $this->actingAs($superAdmin)
+            ->putJson("/team/permissions/{$creator->id}", [
+                'permissions' => $permsPayload,
+                'nav' => AccessControl::effectiveNav($creator),
+            ])
+            ->assertStatus(200);
+
+        $customHtml = $this->actingAs($creator->fresh())->get('/manage/blogs/create')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('SEO &amp; link', $customHtml);
+        $this->assertStringContainsString('"spellCheckEnabled":false', $customHtml);
+        $this->assertStringNotContainsString('Check spelling', $customHtml);
+        $this->assertStringNotContainsString('Add photo', $customHtml);
+        $this->assertStringNotContainsString('Extra blocks', $customHtml);
+
+        // Backend strips disallowed extra_blocks & forces draft when publish is OFF
+        $this->actingAs($creator->fresh())->post('/manage/blogs', [
+            'title' => 'Creator Scoped Options Test Post',
+            'body' => '<p>This is a clean paragraph written by the creator with enough characters.</p>',
+            'status' => 'published',
+            'content_sections_json' => json_encode([[
+                'id' => 'blocked-sec',
+                'type' => 'key_takeaways',
+                'title' => 'Should Be Stripped',
+                'placement' => 'after_body',
+                'enabled' => true,
+                'items' => ['Blocked item'],
+            ]]),
+            'seo_title' => 'Allowed SEO Title',
+            'editor_customization_mounted' => '1',
+        ])->assertRedirect(route('manage.blogs.index'));
+
+        $post = \App\Models\BlogPost::where('title', 'Creator Scoped Options Test Post')->firstOrFail();
+        $this->assertSame('draft', $post->status);
+        $this->assertSame([], $post->content_sections ?? []);
+        $this->assertSame('Allowed SEO Title', $post->seo_title);
+    }
 }

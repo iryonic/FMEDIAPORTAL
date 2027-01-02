@@ -2,6 +2,13 @@ import Alpine from 'alpinejs';
 
 window.Alpine = Alpine;
 
+// Silence Alpine.js v3 internal rejection when an x-transition is interrupted by rapid state toggles.
+window.addEventListener('unhandledrejection', (event) => {
+    if (event.reason && event.reason.isFromCancelledTransition === true) {
+        event.preventDefault();
+    }
+});
+
 window.loadApexCharts = async () => {
     if (window.ApexCharts) return window.ApexCharts;
     const mod = await import('apexcharts');

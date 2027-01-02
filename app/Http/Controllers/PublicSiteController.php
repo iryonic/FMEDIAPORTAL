@@ -42,8 +42,9 @@ class PublicSiteController extends Controller
 
         $blogs = BlogPost::published()
             ->with(['author', 'category', 'mediaAsset'])
-            ->orderByDesc('is_featured')
             ->orderByDesc('published_at')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->take(3)
             ->get();
 
@@ -181,9 +182,9 @@ class PublicSiteController extends Controller
         }
 
         match ($request->string('sort', 'latest')->trim()->value()) {
-            'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at'),
-            'quick' => $query->orderBy('read_time_minutes')->orderByDesc('published_at'),
-            default => $query->orderByDesc('is_featured')->orderByDesc('published_at'),
+            'popular' => $query->orderByDesc('views_count')->orderByDesc('published_at')->orderByDesc('id'),
+            'quick' => $query->orderBy('read_time_minutes')->orderByDesc('published_at')->orderByDesc('id'),
+            default => $query->orderByDesc('published_at')->orderByDesc('created_at')->orderByDesc('id'),
         };
 
         $perPage = (int) ($site['blog_posts_per_page'] ?? 9);
